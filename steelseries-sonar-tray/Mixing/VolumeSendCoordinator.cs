@@ -44,6 +44,7 @@ public sealed class VolumeSendCoordinator
     }
 
     public bool IsSendInProgress => _volumeSendInProgress;
+    public bool HasPendingSend => _volumeSendInProgress || _volumeThrottleTimer.IsEnabled;
 
     public void QueueVolumeSend(string channel, SonarMixerPath path, float volume, bool forceImmediate)
     {

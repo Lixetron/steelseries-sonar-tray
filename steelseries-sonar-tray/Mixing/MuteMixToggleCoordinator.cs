@@ -18,6 +18,9 @@ public sealed class MuteMixToggleCoordinator
     private readonly Action<IReadOnlyDictionary<string, SonarChannelSettings>> _applyChannelSettings;
     private readonly Func<Task> _syncMixerSnapshot;
     private readonly Action _refreshAllSliderLevels;
+    private int _requestsInProgress;
+
+    public bool IsRequestInProgress => _requestsInProgress > 0;
 
     public MuteMixToggleCoordinator(
         SonarApiClient apiClient,
@@ -53,7 +56,17 @@ public sealed class MuteMixToggleCoordinator
 
         try
         {
-            var updatedSettings = await _apiClient.SetMuteAsync(binding.Channel, muted, binding.Path).ConfigureAwait(true);
+            _requestsInProgress++;
+            IReadOnlyDictionary<string, SonarChannelSettings>? updatedSettings;
+            try
+            {
+                updatedSettings = await _apiClient.SetMuteAsync(binding.Channel, muted, binding.Path).ConfigureAwait(true);
+            }
+            finally
+            {
+                _requestsInProgress--;
+            }
+
             if (updatedSettings is null)
             {
                 muteToggle.IsChecked = !muted;
@@ -67,7 +80,14 @@ public sealed class MuteMixToggleCoordinator
             }
 
             _applyChannelSettings(updatedSettings);
-            await _syncMixerSnapshot().ConfigureAwait(true);
+            try
+            {
+                await _syncMixerSnapshot().ConfigureAwait(true);
+            }
+            catch (Exception)
+            {
+                // The PUT succeeded; a failed follow-up snapshot is healed by the next poll.
+            }
         }
         catch (Exception)
         {
@@ -98,9 +118,18 @@ public sealed class MuteMixToggleCoordinator
 
         try
         {
-            var updatedSettings = await _apiClient
-                .SetMixIncludedAsync(binding.Channel, included, binding.Path)
-                .ConfigureAwait(true);
+            _requestsInProgress++;
+            IReadOnlyDictionary<string, SonarChannelSettings>? updatedSettings;
+            try
+            {
+                updatedSettings = await _apiClient
+                    .SetMixIncludedAsync(binding.Channel, included, binding.Path)
+                    .ConfigureAwait(true);
+            }
+            finally
+            {
+                _requestsInProgress--;
+            }
 
             if (updatedSettings is null)
             {
@@ -116,7 +145,14 @@ public sealed class MuteMixToggleCoordinator
             }
 
             _applyChannelSettings(updatedSettings);
-            await _syncMixerSnapshot().ConfigureAwait(true);
+            try
+            {
+                await _syncMixerSnapshot().ConfigureAwait(true);
+            }
+            catch (Exception)
+            {
+                // The PUT succeeded; a failed follow-up snapshot is healed by the next poll.
+            }
         }
         catch (Exception)
         {

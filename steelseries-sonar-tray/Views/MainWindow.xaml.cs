@@ -141,7 +141,11 @@ public partial class MainWindow : Window
             OpenSettingsButton,
             setTrayUpdateAvailable);
 
-        _mixerSnapshot = new MixerSnapshotCoordinator(_apiClient, _mixerRegistry, text => StatusText.Text = text);
+        _mixerSnapshot = new MixerSnapshotCoordinator(
+            _apiClient,
+            _mixerRegistry,
+            text => StatusText.Text = text,
+            () => _muteMixToggle?.IsRequestInProgress == true);
         _audioVisualizer = new AudioVisualizerCoordinator(
             _mixerRegistry,
             _mixerSnapshot,
@@ -288,6 +292,7 @@ public partial class MainWindow : Window
         _overlayAnimation.SetHiddenPose(_anchorLeft, _anchorTop);
         _mixerSnapshot.RestoreOrShowConnectingStatus();
 
+        var snapshotVersion = _mixerSnapshot.LocalInteractionVersion;
         var snapshotTask = _mixerSnapshot.FetchSnapshotAsync();
 
         _isSlideAnimating = true;
@@ -307,7 +312,7 @@ public partial class MainWindow : Window
         var snapshot = await snapshotTask.ConfigureAwait(true);
         if (snapshot is not null)
         {
-            ApplySnapshotWithLayout(snapshot);
+            ApplySnapshotWithLayout(snapshot, snapshotVersion);
         }
         else if (_mixerSnapshot.HasCachedConnectionStatus())
         {
@@ -340,13 +345,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            var snapshotVersion = _mixerSnapshot.LocalInteractionVersion;
             var snapshot = await _apiClient.GetMixerSnapshotAsync().ConfigureAwait(false);
             if (!_apiClient.IsConnected)
             {
                 return;
             }
 
-            await Dispatcher.InvokeAsync(() => _mixerSnapshot.ApplySnapshot(snapshot)).Task.ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() => _mixerSnapshot.ApplySnapshot(snapshot, requestVersion: snapshotVersion)).Task.ConfigureAwait(false);
         }
         catch
         {
@@ -417,9 +423,9 @@ public partial class MainWindow : Window
         _anchorTop = Top;
     }
 
-    private void ApplySnapshotWithLayout(SonarMixerSnapshot snapshot)
+    private void ApplySnapshotWithLayout(SonarMixerSnapshot snapshot, long? requestVersion = null)
     {
-        _mixerSnapshot.ApplySnapshot(snapshot);
+        _mixerSnapshot.ApplySnapshot(snapshot, requestVersion: requestVersion);
         if (_isVisibleForUser)
         {
             _overlayLayout.LockOverlayHeight();
@@ -465,13 +471,17 @@ public partial class MainWindow : Window
 
         try
         {
+            var requestVersion = _mixerSnapshot.LocalInteractionVersion;
             var snapshot = await _apiClient.GetMixerSnapshotAsync().ConfigureAwait(true);
             if (!_apiClient.IsConnected)
             {
                 return;
             }
 
-            _mixerSnapshot.ApplySnapshot(snapshot, applyVolumes: !IsUserAdjustingMixer() && !IsMidiRecentlyActive());
+            _mixerSnapshot.ApplySnapshot(
+                snapshot,
+                applyVolumes: !IsUserAdjustingMixer() && !IsMidiRecentlyActive(),
+                requestVersion: requestVersion);
             if (_isVisibleForUser)
             {
                 _overlayLayout.LockOverlayHeight();
@@ -503,13 +513,14 @@ public partial class MainWindow : Window
                 return;
             }
 
+            var snapshotVersion = _mixerSnapshot.LocalInteractionVersion;
             var snapshot = await _apiClient.GetMixerSnapshotAsync().ConfigureAwait(false);
             if (!_apiClient.IsConnected)
             {
                 return;
             }
 
-            await Dispatcher.InvokeAsync(() => _mixerSnapshot.ApplySnapshot(snapshot)).Task.ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(() => _mixerSnapshot.ApplySnapshot(snapshot, requestVersion: snapshotVersion)).Task.ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -519,7 +530,7 @@ public partial class MainWindow : Window
 
     private bool IsUserAdjustingMixer()
     {
-        if (_volumeSend.IsSendInProgress)
+        if (_volumeSend.HasPendingSend)
         {
             return true;
         }
@@ -578,6 +589,7 @@ public partial class MainWindow : Window
             _mixerSnapshot.ApplyProportionalChannelsUi(binding.Path, e.OldValue, e.NewValue);
         }
 
+        _mixerSnapshot.MarkLocalInteraction();
         _volumeSend.QueueVolumeSend(
             binding.Channel,
             binding.Path,
@@ -599,6 +611,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _mixerSnapshot.MarkLocalInteraction();
         _volumeSend.QueueVolumeSend(binding.Channel, binding.Path, (float)(slider.Value / 100d), forceImmediate: true);
     }
 
@@ -609,6 +622,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _mixerSnapshot.MarkLocalInteraction();
         await _muteMixToggle.ToggleMuteAsync(muteToggle).ConfigureAwait(true);
     }
 
@@ -619,6 +633,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _mixerSnapshot.MarkLocalInteraction();
         await _muteMixToggle.ToggleMixAsync(mixToggle).ConfigureAwait(true);
     }
 

@@ -13,26 +13,37 @@ public sealed class MixerSnapshotCoordinator
     private readonly SonarApiClient _apiClient;
     private readonly MixerControlRegistry _registry;
     private readonly Action<string> _setStatusText;
+    private readonly Func<bool>? _isMuteMixRequestInProgress;
     private readonly HashSet<string> _enabledChannels = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _isUpdatingFromApi;
     private bool _mixerSyncInProgress;
     private string? _cachedStatusText;
     private SonarMixerSnapshot? _cachedMixerSnapshot;
+    private long _cachedSnapshotVersion;
+    private long _localInteractionVersion;
 
     public MixerSnapshotCoordinator(
         SonarApiClient apiClient,
         MixerControlRegistry registry,
-        Action<string> setStatusText)
+        Action<string> setStatusText,
+        Func<bool>? isMuteMixRequestInProgress = null)
     {
         _apiClient = apiClient;
         _registry = registry;
         _setStatusText = setStatusText;
+        _isMuteMixRequestInProgress = isMuteMixRequestInProgress;
     }
 
     public bool IsUpdatingFromApi => _isUpdatingFromApi;
     public bool IsSyncInProgress => _mixerSyncInProgress;
     public SonarMixerSnapshot? CachedSnapshot => _cachedMixerSnapshot;
+    public long LocalInteractionVersion => _localInteractionVersion;
+
+    public void MarkLocalInteraction() => _localInteractionVersion++;
+
+    internal static bool IsSnapshotStale(long requestVersion, long currentVersion) =>
+        requestVersion != currentVersion;
 
     public bool IsChannelEnabled(string channel) => _enabledChannels.Contains(channel);
 
@@ -71,8 +82,16 @@ public sealed class MixerSnapshotCoordinator
         _cachedMixerSnapshot = null;
     }
 
-    public void ApplyCachedSnapshotIfAvailable() =>
+    public void ApplyCachedSnapshotIfAvailable()
+    {
+        if (_cachedMixerSnapshot is null
+            || IsSnapshotStale(_cachedSnapshotVersion, _localInteractionVersion))
+        {
+            return;
+        }
+
         ApplyUiState(_cachedMixerSnapshot, applyVolumes: true);
+    }
 
     public async Task<SonarMixerSnapshot?> FetchSnapshotAsync()
     {
@@ -99,10 +118,11 @@ public sealed class MixerSnapshotCoordinator
         }
 
         _mixerSyncInProgress = true;
+        var requestVersion = _localInteractionVersion;
         try
         {
             var snapshot = await _apiClient.GetMixerSnapshotAsync().ConfigureAwait(true);
-            if (!_apiClient.IsConnected)
+            if (!_apiClient.IsConnected || IsSnapshotStale(requestVersion, _localInteractionVersion))
             {
                 return;
             }
@@ -115,8 +135,15 @@ public sealed class MixerSnapshotCoordinator
         }
     }
 
-    public void ApplySnapshot(SonarMixerSnapshot snapshot, bool applyVolumes = true) =>
+    public void ApplySnapshot(SonarMixerSnapshot snapshot, bool applyVolumes = true, long? requestVersion = null)
+    {
+        if (requestVersion is { } version && IsSnapshotStale(version, _localInteractionVersion))
+        {
+            return;
+        }
+
         ApplyUiState(snapshot, applyVolumes);
+    }
 
     public void ApplyProportionalChannelsUi(SonarMixerPath path, double oldMaster, double newMaster)
     {
@@ -153,6 +180,9 @@ public sealed class MixerSnapshotCoordinator
         bool applyVolumes = true,
         Action? onLevelsChanged = null)
     {
+        // Mute/mix clicks are optimistic; skipping them while their PUT is in flight avoids
+        // a stale GET flipping the toggle back before the response arrives.
+        var applyMuteMix = _isMuteMixRequestInProgress?.Invoke() != true;
         _isUpdatingFromApi = true;
         try
         {
@@ -182,12 +212,12 @@ public sealed class MixerSnapshotCoordinator
                     slider.Value = Math.Round(volume * 100, 1);
                 }
 
-                if (_registry.FindMuteToggleForSlider(slider) is ToggleButton muteToggle)
+                if (applyMuteMix && _registry.FindMuteToggleForSlider(slider) is ToggleButton muteToggle)
                 {
                     muteToggle.IsChecked = state.Muted == true;
                 }
 
-                if (_registry.FindMixToggleForSlider(slider) is ToggleButton mixToggle)
+                if (applyMuteMix && _registry.FindMixToggleForSlider(slider) is ToggleButton mixToggle)
                 {
                     mixToggle.IsChecked = state.MixIncluded != false;
                 }
@@ -225,7 +255,8 @@ public sealed class MixerSnapshotCoordinator
         {
             slider.Value = Math.Clamp(Math.Round(volume * 100, 1), 0, 100);
 
-            if (_registry.FindMuteToggleForSlider(slider) is ToggleButton muteToggle)
+            if (_isMuteMixRequestInProgress?.Invoke() != true
+                && _registry.FindMuteToggleForSlider(slider) is ToggleButton muteToggle)
             {
                 muteToggle.IsChecked = isMuted;
             }
@@ -247,6 +278,7 @@ public sealed class MixerSnapshotCoordinator
         }
 
         _cachedMixerSnapshot = snapshot;
+        _cachedSnapshotVersion = _localInteractionVersion;
         _enabledChannels.Clear();
         foreach (var channel in snapshot.EnabledChannels)
         {
