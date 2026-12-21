@@ -1,6 +1,4 @@
 using System.IO;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using SonarQuickMixer.Localization;
 using SonarQuickMixer.Sonar;
@@ -9,14 +7,6 @@ namespace SonarQuickMixer.Midi;
 
 public sealed class PresetCatalog
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
-    };
-
     private readonly string _officialDirectory;
     private readonly string _userDirectory;
     private readonly MidiPresetSelectionStore _selectionStore;
@@ -73,9 +63,8 @@ public sealed class PresetCatalog
         if (MidiPresetSelectionStore.IsUserKey(presetKey))
         {
             var fileName = MidiPresetSelectionStore.UserFileNameFromKey(presetKey!);
-            if (!string.IsNullOrWhiteSpace(fileName))
+            if (TryGetUserPresetPath(fileName, out var path))
             {
-                var path = Path.Combine(_userDirectory, fileName);
                 var user = TryLoad(path);
                 if (user is not null && LayoutMatchesDevice(user, deviceName))
                 {
@@ -187,7 +176,7 @@ public sealed class PresetCatalog
             if (MidiPresetSelectionStore.IsUserKey(stored))
             {
                 var file = MidiPresetSelectionStore.UserFileNameFromKey(stored);
-                if (file is null || !File.Exists(Path.Combine(_userDirectory, file)))
+                if (!TryGetUserPresetPath(file, out var path) || !File.Exists(path))
                 {
                     return MidiPresetSelectionStore.OfficialKey;
                 }
@@ -254,40 +243,27 @@ public sealed class PresetCatalog
         EnsureUserDirectory();
 
         string path;
-        if (!createNewFile && !string.IsNullOrWhiteSpace(targetFileName))
+        if (!createNewFile
+            && TryGetUserPresetPath(targetFileName is null ? null : Path.GetFileName(targetFileName), out path))
         {
-            path = Path.Combine(_userDirectory, Path.GetFileName(targetFileName));
+            if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                path += ".json";
+            }
         }
         else
         {
             path = Path.Combine(_userDirectory, MakeUniqueFileName(layout));
         }
 
-        if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-        {
-            path += ".json";
-        }
-
-        if (!Path.GetDirectoryName(path)?.Equals(_userDirectory, StringComparison.OrdinalIgnoreCase) ?? true)
-        {
-            path = Path.Combine(_userDirectory, Path.GetFileName(path));
-        }
-
-        var json = JsonSerializer.Serialize(layout, JsonOptions);
-        File.WriteAllText(path, json);
+        File.WriteAllText(path, MidiLayoutJson.Serialize(layout));
         return path;
     }
 
     /// <summary>Deletes a single user preset file by name.</summary>
     public bool DeleteUserPresetFile(string fileName)
     {
-        if (string.IsNullOrWhiteSpace(fileName))
-        {
-            return false;
-        }
-
-        var path = Path.Combine(_userDirectory, Path.GetFileName(fileName));
-        if (!File.Exists(path))
+        if (!TryGetUserPresetPath(fileName, out var path) || !File.Exists(path))
         {
             return false;
         }
@@ -347,6 +323,43 @@ public sealed class PresetCatalog
 
     private static bool IsReservedUserFile(string path) =>
         string.Equals(Path.GetFileName(path), "midi-preset-selection.json", StringComparison.OrdinalIgnoreCase);
+
+    private bool TryGetUserPresetPath(string? fileName, out string path)
+    {
+        path = string.Empty;
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return false;
+        }
+
+        var safeName = Path.GetFileName(fileName);
+        if (string.IsNullOrWhiteSpace(safeName)
+            || safeName is "." or ".."
+            || safeName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var root = Path.GetFullPath(_userDirectory);
+            var rootWithSeparator = root.EndsWith(Path.DirectorySeparatorChar)
+                ? root
+                : root + Path.DirectorySeparatorChar;
+            var candidate = Path.GetFullPath(Path.Combine(root, safeName));
+            if (!candidate.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            path = candidate;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>Factory-neutral layout name; never localized because it is persisted in JSON.</summary>
     public const string GenericLayoutName = "Generic Custom Grid";
@@ -606,7 +619,7 @@ public sealed class PresetCatalog
         try
         {
             var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<MidiDeviceLayout>(json, JsonOptions);
+            return MidiLayoutJson.TryParse(json, out var layout, out _) ? layout : null;
         }
         catch
         {

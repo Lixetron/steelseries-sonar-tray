@@ -1070,15 +1070,10 @@ public partial class MidiConfigWindow : Window
             return;
         }
 
-        string json;
-        try
-        {
-            json = File.ReadAllText(dialog.FileName);
-        }
-        catch (Exception ex)
+        if (!MidiLayoutJson.TryReadImportFile(dialog.FileName, out var json, out var readError))
         {
             WpfMessageBox.Show(
-                Loc.Format("midi.import.readFailed", ex.Message),
+                readError,
                 Loc.Get("midi.import.confirmTitle"),
                 WpfMessageBoxButton.OK,
                 WpfMessageBoxImage.Error);

@@ -337,6 +337,111 @@ public class PresetCatalogTests
     }
 
     [Fact]
+    public void Resolve_UserPresetWithNullLists_LoadsNormalized()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-null-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(user, "nulls.json"),
+                """{ "name": "Box", "deviceMatch": null, "regions": null, "controls": null }""");
+
+            var catalog = new PresetCatalog(official, user);
+            catalog.SetActivePresetKey("Box", MidiPresetSelectionStore.UserKey("nulls.json"));
+
+            var layout = catalog.Resolve("Box");
+            Assert.Equal("Box", layout.Name);
+            Assert.Empty(layout.Controls);
+            Assert.Empty(layout.DeviceMatch);
+            Assert.Empty(layout.Regions);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ListPresetsForDevice_SkipsNullEntriesAndEmptyName()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-invalid-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(official, "box.json"),
+                """{ "name": "Factory", "deviceMatch": ["Box"], "controls": [] }""");
+            File.WriteAllText(
+                Path.Combine(user, "bad-controls.json"),
+                """{ "name": "Bad", "deviceMatch": ["Box"], "controls": [null] }""");
+            File.WriteAllText(
+                Path.Combine(user, "bad-regions.json"),
+                """{ "name": "Bad2", "deviceMatch": ["Box"], "regions": [null], "controls": [] }""");
+            File.WriteAllText(
+                Path.Combine(user, "empty-name.json"),
+                """{ "name": "", "deviceMatch": ["Box"], "controls": [] }""");
+
+            var catalog = new PresetCatalog(official, user);
+            var presets = catalog.ListPresetsForDevice("Box");
+            Assert.Single(presets);
+            Assert.True(presets[0].IsOfficial);
+            Assert.Equal("Factory", catalog.Resolve("Box").Name);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void UserPresetKey_CannotEscapeUserDirectory()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-traversal-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(official, "box.json"),
+                """{ "name": "Factory", "deviceMatch": ["Box"], "controls": [] }""");
+            File.WriteAllText(
+                Path.Combine(root, "evil.json"),
+                """{ "name": "Evil", "deviceMatch": ["Box"], "controls": [] }""");
+
+            var catalog = new PresetCatalog(official, user);
+            Assert.Equal("Factory", catalog.Resolve("Box", "user:..\\evil.json").Name);
+            Assert.Equal("Factory", catalog.Resolve("Box", "user:..\\..\\evil.json").Name);
+
+            catalog.SetActivePresetKey("Box", "user:..\\evil.json");
+            Assert.Equal(MidiPresetSelectionStore.OfficialKey, catalog.GetActivePresetKey("Box"));
+            Assert.Equal("Factory", catalog.Resolve("Box").Name);
+
+            Assert.Equal("evil.json", MidiPresetSelectionStore.UserFileNameFromKey("user:..\\evil.json"));
+            Assert.Equal("evil.json", MidiPresetSelectionStore.UserFileNameFromKey("user:C:\\temp\\evil.json"));
+            Assert.Null(MidiPresetSelectionStore.UserFileNameFromKey("user:.."));
+            Assert.Null(MidiPresetSelectionStore.UserFileNameFromKey("user:."));
+            Assert.Null(MidiPresetSelectionStore.UserFileNameFromKey("user:   "));
+            Assert.Null(MidiPresetSelectionStore.UserFileNameFromKey("user:a\0b.json"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void BuildFactoryBindings_FromBakedHardware()
     {
         var layout = new MidiDeviceLayout

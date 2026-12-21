@@ -278,4 +278,62 @@ public class MidiLayoutJsonTests
         Assert.False(MidiFeedbackUi.AllowsMuteSource(parsed.Controls[1]));
         Assert.True(MidiFeedbackUi.AllowsMuteSource(parsed.Controls[0]));
     }
+
+    [Fact]
+    public void TryParse_NullCollections_NormalizesToEmptyLists()
+    {
+        const string json = """
+            { "name": "Nulls", "deviceMatch": null, "regions": null, "controls": null }
+            """;
+
+        Assert.True(MidiLayoutJson.TryParse(json, out var layout, out var error), error);
+        Assert.Empty(layout!.DeviceMatch);
+        Assert.Empty(layout.Regions);
+        Assert.Empty(layout.Controls);
+    }
+
+    [Theory]
+    [InlineData("""{ "name": "Nulls", "controls": [null] }""")]
+    [InlineData("""{ "name": "Nulls", "regions": [null] }""")]
+    [InlineData("""{ "name": "Nulls", "deviceMatch": [null] }""")]
+    [InlineData("""{ "name": "Nulls", "deviceMatch": [""] }""")]
+    public void TryParse_NullOrEmptyEntries_FailSemantics(string json)
+    {
+        Assert.False(MidiLayoutJson.TryParse(json, out _, out var error));
+        Assert.NotEmpty(error);
+    }
+
+    [Fact]
+    public void TryParse_EmptyName_FailsSemantics()
+    {
+        Assert.False(MidiLayoutJson.TryParse("""{ "name": "  ", "controls": [] }""", out _, out var error));
+        Assert.NotEmpty(error);
+    }
+
+    [Fact]
+    public void TryReadImportFile_RejectsOversizeAndReadsSmall()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"midi-import-{Guid.NewGuid():N}.json");
+        try
+        {
+            using (var stream = File.Create(path))
+            {
+                stream.SetLength(MidiLayoutJson.MaxImportBytes + 1);
+            }
+
+            Assert.False(MidiLayoutJson.TryReadImportFile(path, out _, out var error));
+            Assert.NotEmpty(error);
+
+            File.WriteAllText(path, """{ "name": "Small", "controls": [] }""");
+            Assert.True(MidiLayoutJson.TryReadImportFile(path, out var json, out error), error);
+            Assert.Contains("Small", json);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
 }

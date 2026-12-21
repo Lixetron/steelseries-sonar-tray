@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SonarQuickMixer.Localization;
@@ -9,6 +11,8 @@ namespace SonarQuickMixer.Midi;
 /// </summary>
 public static class MidiLayoutJson
 {
+    public const int MaxImportBytes = 1024 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -21,6 +25,30 @@ public static class MidiLayoutJson
     {
         ArgumentNullException.ThrowIfNull(layout);
         return JsonSerializer.Serialize(layout, JsonOptions);
+    }
+
+    public static bool TryReadImportFile(string path, out string json, out string error)
+    {
+        json = string.Empty;
+        error = string.Empty;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length > MaxImportBytes)
+            {
+                error = Loc.Format("midi.import.tooLarge", MaxImportBytes / (1024 * 1024));
+                return false;
+            }
+
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            json = reader.ReadToEnd();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = Loc.Format("midi.import.readFailed", ex.Message);
+            return false;
+        }
     }
 
     /// <summary>
@@ -95,11 +123,24 @@ public static class MidiLayoutJson
             return false;
         }
 
+        layout.DeviceMatch ??= [];
+        layout.Regions ??= [];
+        layout.Controls ??= [];
+
+        for (var i = 0; i < layout.DeviceMatch.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(layout.DeviceMatch[i]))
+            {
+                error = Loc.Format("midi.json.error.deviceMatchEntry", i);
+                return false;
+            }
+        }
+
         var regionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < layout.Regions.Count; i++)
         {
             var region = layout.Regions[i];
-            if (string.IsNullOrWhiteSpace(region.Id))
+            if (region is null || string.IsNullOrWhiteSpace(region.Id))
             {
                 error = Loc.Format("midi.json.error.regionIdRequired", i);
                 return false;
@@ -143,7 +184,7 @@ public static class MidiLayoutJson
         for (var i = 0; i < layout.Controls.Count; i++)
         {
             var control = layout.Controls[i];
-            if (string.IsNullOrWhiteSpace(control.Id))
+            if (control is null || string.IsNullOrWhiteSpace(control.Id))
             {
                 error = Loc.Format("midi.json.error.controlIdRequired", i);
                 return false;

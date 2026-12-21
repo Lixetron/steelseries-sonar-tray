@@ -40,8 +40,20 @@ public sealed class MidiPresetSelectionStore
         !string.IsNullOrWhiteSpace(key)
         && key.StartsWith("user:", StringComparison.OrdinalIgnoreCase);
 
-    public static string? UserFileNameFromKey(string key) =>
-        IsUserKey(key) ? key["user:".Length..] : null;
+    public static string? UserFileNameFromKey(string key)
+    {
+        if (!IsUserKey(key))
+        {
+            return null;
+        }
+
+        var fileName = Path.GetFileName(key["user:".Length..]);
+        return string.IsNullOrWhiteSpace(fileName)
+               || fileName is "." or ".."
+               || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            ? null
+            : fileName;
+    }
 
     public string? GetActiveKey(string deviceKey)
     {
