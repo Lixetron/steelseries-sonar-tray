@@ -61,4 +61,11 @@ public class VolumeOverlayChannelListTests
         Assert.Single(snap);
         Assert.Equal(2, list.Count);
     }
+
+    [Fact]
+    public void IsHideCurrent_ReturnsFalse_WhenOverlayWasShownAgainDuringExit()
+    {
+        Assert.True(VolumeOverlayService.IsHideCurrent(2, 2));
+        Assert.False(VolumeOverlayService.IsHideCurrent(2, 3));
+    }
 }

@@ -17,6 +17,7 @@ public sealed class VolumeOverlayService : IDisposable
     private bool _isOverlayVisible;
     private bool _entranceInProgress;
     private bool _hideInProgress;
+    private int _showGeneration;
     private bool _disposed;
 
     public VolumeOverlayService(Func<bool> isEnabled)
@@ -45,6 +46,7 @@ public sealed class VolumeOverlayService : IDisposable
 
     private void HideImmediatelyUi()
     {
+        _showGeneration++;
         _hideTimer?.Stop();
         _entranceInProgress = false;
         _hideInProgress = false;
@@ -141,6 +143,7 @@ public sealed class VolumeOverlayService : IDisposable
             return;
         }
 
+        _showGeneration++;
         _hideTimer?.Stop();
         _activeChannels.Upsert(state);
         var channels = _activeChannels.Snapshot();
@@ -208,23 +211,36 @@ public sealed class VolumeOverlayService : IDisposable
             return;
         }
 
+        var generation = _showGeneration;
         _hideInProgress = true;
         try
         {
             await _window.PlayExitAnimationAsync().ConfigureAwait(true);
+            if (!IsHideCurrent(generation, _showGeneration))
+            {
+                return;
+            }
+
             _window.Hide();
             _isOverlayVisible = false;
             _activeChannels.Clear();
         }
         finally
         {
-            _hideInProgress = false;
-            _entranceInProgress = false;
+            if (IsHideCurrent(generation, _showGeneration))
+            {
+                _hideInProgress = false;
+                _entranceInProgress = false;
+            }
         }
     }
 
+    internal static bool IsHideCurrent(int generation, int currentGeneration) =>
+        generation == currentGeneration;
+
     private void DisposeUi()
     {
+        _showGeneration++;
         _hideTimer?.Stop();
         _hideTimer = null;
         _isOverlayVisible = false;
