@@ -40,6 +40,9 @@ jobs:
           # Zip root = SonarQuickMixer.exe + Presets\ (exe keeps the simple name).
           Compress-Archive -Path (Join-Path $singleDir '*') -DestinationPath "SonarQuickMixer-$tag-single.zip" -Force
           Compress-Archive -Path dist/* -DestinationPath "SonarQuickMixer-$tag-win-x64.zip" -Force
+          $singleZip = "SonarQuickMixer-$tag-single.zip"
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $singleZip).Hash
+          "$hash  $singleZip" | Set-Content -Path "$singleZip.sha256" -Encoding ascii
 
       - name: Build release notes from CHANGELOG.md
         shell: pwsh
@@ -114,4 +117,5 @@ jobs:
           body_path: RELEASE_BODY.md
           files: |
             SonarQuickMixer-${{ github.ref_name }}-single.zip
+            SonarQuickMixer-${{ github.ref_name }}-single.zip.sha256
             SonarQuickMixer-${{ github.ref_name }}-win-x64.zip

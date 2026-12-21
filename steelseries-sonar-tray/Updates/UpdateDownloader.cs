@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Security.Cryptography;
 
 namespace SonarQuickMixer.Updates;
 
@@ -34,9 +35,17 @@ public sealed class UpdateDownloader : IDisposable
         CancellationToken cancellationToken = default)
     {
         _cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        string? tempPath = null;
 
         try
         {
+            var expectedSha256 = await DownloadExpectedSha256Async(targetVersion, _cancellationTokenSource.Token)
+                .ConfigureAwait(false);
+            if (expectedSha256 is null)
+            {
+                return null;
+            }
+
             var releaseUri = GetReleaseDownloadUri(targetVersion);
 
             var response = await _httpClient.GetAsync(
@@ -51,7 +60,7 @@ public sealed class UpdateDownloader : IDisposable
             }
 
             var contentLength = response.Content.Headers.ContentLength ?? 0;
-            var tempPath = Path.Combine(Path.GetTempPath(), $"SonarQuickMixer-{targetVersion}.zip");
+            tempPath = Path.Combine(Path.GetTempPath(), $"SonarQuickMixer-{targetVersion}.zip");
 
             await using (var contentStream = await response.Content
                 .ReadAsStreamAsync(_cancellationTokenSource.Token)
@@ -79,14 +88,22 @@ public sealed class UpdateDownloader : IDisposable
                 }
             }
 
+            if (!VerifySha256(tempPath, expectedSha256))
+            {
+                TryDeleteFile(tempPath);
+                return null;
+            }
+
             return tempPath;
         }
         catch (OperationCanceledException)
         {
+            TryDeleteFile(tempPath);
             return null;
         }
         catch
         {
+            TryDeleteFile(tempPath);
             return null;
         }
         finally
@@ -100,13 +117,17 @@ public sealed class UpdateDownloader : IDisposable
     /// Extracts the downloaded ZIP to a temporary update directory.
     /// The launcher will apply these files on next startup.
     /// </summary>
-    public static bool ExtractUpdateToStagingDirectory(string zipPath)
+    public static bool ExtractUpdateToStagingDirectory(string zipPath) =>
+        ExtractUpdateToStagingDirectory(zipPath, AppContext.BaseDirectory);
+
+    internal static bool ExtractUpdateToStagingDirectory(string zipPath, string appDirectory)
     {
+        var updateStagingDir = Path.Combine(appDirectory, ".update_staging");
+        var stagingRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(updateStagingDir))
+            + Path.DirectorySeparatorChar;
+
         try
         {
-            var appDirectory = AppContext.BaseDirectory;
-            var updateStagingDir = Path.Combine(appDirectory, ".update_staging");
-
             // Clean up old staging directory if it exists
             if (Directory.Exists(updateStagingDir))
             {
@@ -120,7 +141,12 @@ public sealed class UpdateDownloader : IDisposable
             {
                 foreach (var entry in archive.Entries)
                 {
-                    var targetPath = Path.Combine(updateStagingDir, entry.FullName);
+                    var targetPath = Path.GetFullPath(Path.Combine(updateStagingDir, entry.FullName));
+                    if (!targetPath.StartsWith(stagingRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new IOException($"Archive entry escapes staging directory: {entry.FullName}");
+                    }
+
                     var targetDirectory = Path.GetDirectoryName(targetPath);
 
                     if (!string.IsNullOrEmpty(targetDirectory))
@@ -128,7 +154,7 @@ public sealed class UpdateDownloader : IDisposable
                         Directory.CreateDirectory(targetDirectory);
                     }
 
-                    if (!entry.FullName.EndsWith('/'))
+                    if (entry.Name.Length > 0)
                     {
                         entry.ExtractToFile(targetPath, overwrite: true);
                     }
@@ -153,8 +179,83 @@ public sealed class UpdateDownloader : IDisposable
         }
         catch
         {
+            try
+            {
+                if (Directory.Exists(updateStagingDir))
+                {
+                    Directory.Delete(updateStagingDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of partial extraction.
+            }
+
+            TryDeleteFile(zipPath);
             return false;
         }
+    }
+
+    private static void TryDeleteFile(string? path)
+    {
+        if (path is null)
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch
+        {
+            // Non-critical cleanup.
+        }
+    }
+
+    private async Task<string?> DownloadExpectedSha256Async(Version targetVersion, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await _httpClient.GetAsync(
+                GetReleaseDownloadUri(targetVersion) + ".sha256",
+                cancellationToken).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var content = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return ParseSha256Checksum(content);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static string? ParseSha256Checksum(string content)
+    {
+        var token = content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        if (token is null || token.Length != 64 || !token.All(Uri.IsHexDigit))
+        {
+            return null;
+        }
+
+        return token;
+    }
+
+    internal static bool VerifySha256(string filePath, string expectedSha256)
+    {
+        if (expectedSha256.Length != 64 || !expectedSha256.All(Uri.IsHexDigit))
+        {
+            return false;
+        }
+
+        using var stream = File.OpenRead(filePath);
+        var actual = Convert.ToHexString(SHA256.HashData(stream));
+        return actual.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
