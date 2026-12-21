@@ -268,7 +268,7 @@ public partial class MainWindow : Window
 
     public async Task ShowInstantlyAsync(System.Drawing.Point? anchorScreenPoint = null)
     {
-        if (_isHiding)
+        if (_isHiding || (_isVisibleForUser && _isSlideAnimating))
         {
             return;
         }
@@ -364,7 +364,7 @@ public partial class MainWindow : Window
 
     public async Task HideAnimatedAsync()
     {
-        if (!_isVisibleForUser || _isHiding || _isSlideAnimating)
+        if (!_isVisibleForUser || _isHiding || _isSlideAnimating || _isViewTransitionAnimating)
         {
             return;
         }
@@ -1006,7 +1006,7 @@ public partial class MainWindow : Window
 
     private void Window_Deactivated(object sender, EventArgs e)
     {
-        if (!_isVisibleForUser || _isHiding || _isSlideAnimating || _suppressDeactivateHide)
+        if (!_isVisibleForUser || _isHiding || _isSlideAnimating || _isViewTransitionAnimating || _suppressDeactivateHide)
         {
             return;
         }
@@ -1018,7 +1018,7 @@ public partial class MainWindow : Window
 
         Dispatcher.BeginInvoke(() =>
         {
-            if (!_isVisibleForUser || _isHiding || _isSlideAnimating || _suppressDeactivateHide)
+            if (!_isVisibleForUser || _isHiding || _isSlideAnimating || _isViewTransitionAnimating || _suppressDeactivateHide)
             {
                 return;
             }
