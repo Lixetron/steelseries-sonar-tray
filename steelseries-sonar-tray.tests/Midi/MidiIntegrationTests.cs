@@ -1602,3 +1602,138 @@ public class MidiControlStateStoreTests
         Assert.Equal((1.0 - 0.5) * (vm.FaderTrackHeight - 14.0), vm.FaderOffset, precision: 5);
     }
 }
+
+public class MidiBindingDraftsSaveTests
+{
+    [Fact]
+    public async Task SaveBindingDrafts_ConflictCancel_LeavesStoreAndDraftsUntouched()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-save-cancel-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(official, "pad.json"), """
+                {
+                  "name": "Cancel Pad",
+                  "deviceMatch": ["CancelPad"],
+                  "columns": 3,
+                  "rows": 1,
+                  "controls": [
+                    { "id": "f1", "row": 0, "col": 0, "type": "fader", "label": "F1", "controller": 1 },
+                    { "id": "f2", "row": 0, "col": 1, "type": "fader", "label": "F2", "controller": 2 },
+                    { "id": "f3", "row": 0, "col": 2, "type": "fader", "label": "F3", "controller": 3 }
+                  ]
+                }
+                """);
+
+            var store = new MidiMappingStore(Path.Combine(root, "midi-mappings.json"));
+            store.Upsert(new MidiBinding
+            {
+                DeviceName = "CancelPad",
+                Controller = 3,
+                ControlId = "f3",
+                ChannelId = "game",
+                Mode = MidiValueMode.Absolute,
+                Action = MidiBindingAction.Volume
+            });
+
+            var catalog = new PresetCatalog(official, user);
+            using var midi = new MidiControlService(new SonarQuickMixer.Settings.AppSettings(), store);
+            using var controller = new MidiConfigController(midi, catalog);
+            controller.SelectedDeviceName = "CancelPad";
+            controller.Devices.Add(new MidiDeviceListItemVm { Name = "CancelPad", IsEnabled = true });
+            Assert.True(controller.CanEditBindings);
+
+            var f1 = controller.Controls.Single(c => c.Id == "f1");
+            var f2 = controller.Controls.Single(c => c.Id == "f2");
+            controller.StageBindingAssignment(f1, "media", MidiValueMode.Absolute, MidiBindingAction.Volume);
+            controller.StageBindingAssignment(f2, "game", MidiValueMode.Absolute, MidiBindingAction.Volume);
+            Assert.True(controller.HasUnsavedBindingDrafts);
+
+            controller.ConflictConfirmationRequested = _ => Task.FromResult(false);
+            Assert.False(await controller.SaveBindingDraftsAsync());
+
+            Assert.True(controller.HasUnsavedBindingDrafts);
+            Assert.True(f1.IsBindingDraft);
+            Assert.True(f2.IsBindingDraft);
+            Assert.DoesNotContain(store.Bindings, b => b.ControlId == "f1");
+            Assert.Single(store.Bindings);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SaveBindingDrafts_PreservesEncodingStepStreamingPathAndMotorized()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-save-fields-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(official, "enc.json"), """
+                {
+                  "name": "Encoder Pad",
+                  "deviceMatch": ["EncPad"],
+                  "columns": 1,
+                  "rows": 1,
+                  "controls": [
+                    { "id": "e1", "row": 0, "col": 0, "type": "encoder", "label": "ENC", "controller": 1 }
+                  ]
+                }
+                """);
+
+            var store = new MidiMappingStore(Path.Combine(root, "midi-mappings.json"));
+            store.Upsert(new MidiBinding
+            {
+                DeviceName = "EncPad",
+                Controller = 1,
+                ControlId = "e1",
+                ChannelId = "game",
+                Path = SonarMixerPath.Streaming,
+                Mode = MidiValueMode.Relative,
+                Action = MidiBindingAction.Volume,
+                IsMotorized = true,
+                RelativeEncoding = MidiRelativeEncoding.TwosComplement,
+                RelativeStep = 0.125f
+            });
+
+            var catalog = new PresetCatalog(official, user);
+            using var midi = new MidiControlService(new SonarQuickMixer.Settings.AppSettings(), store);
+            using var controller = new MidiConfigController(midi, catalog);
+            controller.SelectedDeviceName = "EncPad";
+            controller.Devices.Add(new MidiDeviceListItemVm { Name = "EncPad", IsEnabled = true });
+
+            var e1 = controller.Controls.Single(c => c.Id == "e1");
+            controller.StageBindingAssignment(e1, "media", MidiValueMode.Relative, MidiBindingAction.Volume);
+            Assert.True(await controller.SaveBindingDraftsAsync());
+
+            var saved = Assert.Single(store.Bindings, b => b.ControlId == "e1");
+            Assert.Equal("media", saved.ChannelId);
+            Assert.Equal(SonarMixerPath.Streaming, saved.Path);
+            Assert.Equal(MidiRelativeEncoding.TwosComplement, saved.RelativeEncoding);
+            Assert.Equal(0.125f, saved.RelativeStep);
+            Assert.True(saved.IsMotorized);
+            Assert.False(controller.HasUnsavedBindingDrafts);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+}

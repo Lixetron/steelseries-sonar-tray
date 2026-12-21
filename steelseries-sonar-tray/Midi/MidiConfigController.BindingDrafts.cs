@@ -88,7 +88,7 @@ public partial class MidiConfigController
             return false;
         }
 
-        var saved = 0;
+        var planned = new List<(BlueprintControlVm Control, MidiBinding Binding)>();
         var skipped = 0;
         foreach (var draft in _bindingDrafts.Values.ToList())
         {
@@ -105,7 +105,7 @@ public partial class MidiConfigController
                 control.IsNote,
                 control.IsPitchBend,
                 control.Id) ?? deviceName;
-
+            var previous = FindBindingForControl(deviceName, control.Id);
             var binding = new MidiBinding
             {
                 DeviceName = storageDevice,
@@ -113,21 +113,25 @@ public partial class MidiConfigController
                 IsNote = control.IsNote,
                 IsPitchBend = control.IsPitchBend,
                 ChannelId = draft.ChannelId,
-                Path = SonarMixerPath.Monitoring,
+                Path = previous?.Path ?? SonarMixerPath.Monitoring,
                 Mode = draft.Mode,
                 Action = MidiBindingActions.Normalize(control.Type, draft.Action),
                 ControlId = control.Id,
-                IsMotorized = false
+                IsMotorized = previous?.IsMotorized ?? false,
+                RelativeEncoding = previous?.RelativeEncoding ?? MidiRelativeEncoding.OffsetBinary,
+                RelativeStep = previous?.RelativeStep
             };
 
-            _midi.MappingStore.RemoveMatching(b =>
-                b.Controller == binding.Controller
-                && b.IsNote == binding.IsNote
-                && b.IsPitchBend == binding.IsPitchBend
-                && DevicesShareProduct(b.DeviceName, binding.DeviceName)
-                && !string.Equals(b.DeviceName, binding.DeviceName, StringComparison.OrdinalIgnoreCase));
+            planned.Add((control, binding));
+        }
 
-            if (MidiConflictValidator.RequiresConflictConfirmation(_midi.MappingStore, binding, out var conflicts))
+        // Check every conflict against a projected store first so a cancel leaves
+        // both the store and the drafts untouched.
+        var projected = _midi.MappingStore.Bindings.ToList();
+        foreach (var (_, binding) in planned)
+        {
+            projected.RemoveAll(b => IsSiblingBinding(b, binding));
+            if (MidiConflictValidator.RequiresConflictConfirmation(projected, binding, out var conflicts))
             {
                 var confirmed = await ConfirmConflictAsync(conflicts).ConfigureAwait(true);
                 if (!confirmed)
@@ -137,9 +141,27 @@ public partial class MidiConfigController
                 }
             }
 
+            var existingIndex = projected.FindIndex(b =>
+                string.Equals(b.BindingKey, binding.BindingKey, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(binding.ControlId)
+                    && string.Equals(b.DeviceName, binding.DeviceName, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(b.ControlId, binding.ControlId, StringComparison.OrdinalIgnoreCase)));
+            if (existingIndex >= 0)
+            {
+                projected[existingIndex] = binding;
+            }
+            else
+            {
+                projected.Add(binding);
+            }
+        }
+
+        var saved = planned.Count;
+        foreach (var (control, binding) in planned)
+        {
+            _midi.MappingStore.RemoveMatching(b => IsSiblingBinding(b, binding));
             _midi.MappingStore.Upsert(binding);
             ApplyBindingToVm(control, binding);
-            saved++;
         }
 
         _bindingDrafts.Clear();
@@ -282,4 +304,11 @@ public partial class MidiConfigController
 
         return removed;
     }
+
+    private static bool IsSiblingBinding(MidiBinding existing, MidiBinding binding) =>
+        existing.Controller == binding.Controller
+        && existing.IsNote == binding.IsNote
+        && existing.IsPitchBend == binding.IsPitchBend
+        && DevicesShareProduct(existing.DeviceName, binding.DeviceName)
+        && !string.Equals(existing.DeviceName, binding.DeviceName, StringComparison.OrdinalIgnoreCase);
 }
