@@ -78,6 +78,17 @@ public sealed class VolumeSendCoordinator
         _volumeThrottleTimer.Stop();
     }
 
+    internal static bool ShouldApplyResponse(
+        string channel,
+        SonarMixerPath path,
+        float volume,
+        string? pendingChannel,
+        SonarMixerPath pendingPath,
+        float pendingVolume) =>
+        pendingChannel == channel &&
+        pendingPath == path &&
+        Math.Abs(pendingVolume - volume) <= 0.001f;
+
     private async void VolumeThrottleTimer_Tick(object? sender, EventArgs e)
     {
         _volumeThrottleTimer.Stop();
@@ -113,9 +124,7 @@ public sealed class VolumeSendCoordinator
             else
             {
                 if (updatedVolumes.Count > 0 &&
-                    (_pendingVolumeChannel != channel ||
-                     _pendingVolumePath != path ||
-                     Math.Abs(_pendingVolume - volume) <= 0.001f))
+                    ShouldApplyResponse(channel, path, volume, _pendingVolumeChannel, _pendingVolumePath, _pendingVolume))
                 {
                     _applyChannelSettings(updatedVolumes);
                 }
