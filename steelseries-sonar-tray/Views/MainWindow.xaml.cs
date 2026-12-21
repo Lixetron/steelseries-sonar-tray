@@ -953,19 +953,14 @@ public partial class MainWindow : Window
 
     private void ExternalMixerChanged()
     {
-        if (!_isVisibleForUser || IsUserAdjustingMixer())
-        {
-            return;
-        }
-
-        var applyVolumes = !IsMidiRecentlyActive();
-
         _ = Dispatcher.BeginInvoke(new Action(async () =>
         {
             if (!_isVisibleForUser || IsUserAdjustingMixer())
             {
                 return;
             }
+
+            var applyVolumes = !IsMidiRecentlyActive();
 
             try
             {
