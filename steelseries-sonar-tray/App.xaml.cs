@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows;
 using System.Windows.Interop;
@@ -29,14 +30,19 @@ public partial class App : Application
     private UpdateService? _updateService;
     private DispatcherTimer? _updateCheckTimer;
     private UpdateWindow? _updateWindow;
+    private bool _restartRequested;
+    private bool _restartInProgress;
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (Launcher.TryRunApplyUpdateHelper(e.Args))
+        {
+            Shutdown();
+            return;
+        }
+
         // Must run before any window is created so native menus use the dark theme.
         NativeDarkMode.Enable();
-
-        // Apply any pending updates from previous startup
-        Launcher.ApplyPendingUpdateIfExists();
 
         _singleInstance = new SingleInstanceManager();
         if (!_singleInstance.TryAcquireOwnership())
@@ -48,7 +54,16 @@ public partial class App : Application
             return;
         }
 
+        var skipPendingUpdate = e.Args.Any(arg =>
+            string.Equals(arg, Launcher.SkipPendingUpdateArg, StringComparison.OrdinalIgnoreCase));
+        if (!skipPendingUpdate && Launcher.TryStartPendingUpdate(AppContext.BaseDirectory))
+        {
+            Shutdown();
+            return;
+        }
+
         base.OnStartup(e);
+        Launcher.CleanupStaleUpdateFiles(AppContext.BaseDirectory);
 
         _settings = AppSettings.Load();
         LocalizationManager.Initialize(_settings.Language);
@@ -199,6 +214,25 @@ public partial class App : Application
         });
     }
 
+    internal void RestartApplication()
+    {
+        if (_restartInProgress)
+        {
+            return;
+        }
+
+        _restartInProgress = true;
+
+        if (Launcher.TryStartPendingUpdate(AppContext.BaseDirectory))
+        {
+            Shutdown();
+            return;
+        }
+
+        _restartRequested = true;
+        Shutdown();
+    }
+
     private void ShutdownApplication()
     {
         if (_notifyIcon is not null)
@@ -278,5 +312,26 @@ public partial class App : Application
         _singleInstance = null;
 
         base.OnExit(e);
+
+        if (_restartRequested)
+        {
+            _restartRequested = false;
+            var executablePath = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(executablePath))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = executablePath,
+                        UseShellExecute = true
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"Failed to restart application: {ex}");
+                }
+            }
+        }
     }
 }

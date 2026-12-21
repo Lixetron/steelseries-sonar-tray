@@ -11,17 +11,27 @@ The update system consists of several components:
 │ Startup                                                     │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
-│ 1. Launcher.ApplyPendingUpdateIfExists()                   │
-│    └─> Checks for .update_pending marker                  │
-│    └─> Applies staged files from .update_staging           │
-│    └─> Cleans up old staging directory                     │
+│ 1. Helper mode check                                        │
+│    └─> Args start with --apply-update <pid> <appDir> <ticks>│
+│    └─> Wait for the old process to exit (check StartTime)   │
+│    └─> Apply staged update (named mutex prevents parallel)  │
+│    └─> Start app with --skip-pending-update, helper exits   │
 │                                                             │
-│ 2. App.OnStartup()                                          │
+│ 2. Single-instance check                                    │
+│    └─> If another instance runs, notify it and exit         │
+│                                                             │
+│ 3. Pending update check                                     │
+│    └─> If .update_pending exists:                           │
+│        └─> Start helper from staged SonarQuickMixer.exe     │
+│        └─> Exit current process (helper waits for it)       │
+│                                                             │
+│ 4. App startup                                              │
+│    └─> CleanupStaleUpdateFiles()                            │
 │    └─> Initialize UpdateService                            │
 │    └─> CheckForUpdateAsync() (one-time)                   │
 │    └─> Schedule periodic checks (every 30 min)            │
 │                                                             │
-│ 3. UpdateService.UpdateCheckCompleted event               │
+│ 5. UpdateService.UpdateCheckCompleted event               │
 │    └─> Show UpdateWindow if update available              │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
@@ -69,12 +79,14 @@ The update system consists of several components:
 │  └───────────────────────────────────────────────────┘    │
 │                                                             │
 │ Option 1: [Restart Now]                                    │
-│  └─> Restart the application immediately                  │
-│  └─> Launcher applies update on startup                   │
+│  └─> App.RestartApplication()                              │
+│  └─> Starts helper from staged SonarQuickMixer.exe         │
+│  └─> Current process exits, helper waits for PID exit      │
+│  └─> Helper swaps files, removes marker, starts new app    │
 │                                                             │
 │ Option 2: [Later]                                          │
 │  └─> Close dialog, keep using app                         │
-│  └─> Update will apply at next manual restart             │
+│  └─> On next startup the same helper applies the update    │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -87,8 +99,10 @@ AppContext.BaseDirectory/
 ├── NAudio.dll
 ├── Presets/                         (official MIDI layouts)
 ├── .update_pending                  (marker: "path/to/.update_staging")
+├── <file>.backup                    (temporary backup during apply, cleaned up)
+├── <file>.update_tmp                (temporary copy during apply, cleaned up)
 └── .update_staging/                 (staged files from latest release)
-    ├── SonarQuickMixer.exe          (new version)
+    ├── SonarQuickMixer.exe          (new version, also used as helper)
     ├── NAudio.dll                   (if changed)
     └── Presets/                     (if changed)
 ```
@@ -113,11 +127,14 @@ AppContext.BaseDirectory/
 - Non-blocking async operations
 
 ### Launcher
-- Called at app startup before MainWindow creation
-- Applies pending updates if `.update_pending` exists
-- Recursively copies files from `.update_staging` to app directory
-- Creates backups of existing files (.backup)
-- Cleans up staging directory
+- Handles `--apply-update <pid> <appDir> <startTicks>` in a helper process started from the staged `SonarQuickMixer.exe`
+- Verifies the old PID's start time and waits for that process to exit (up to 60 s)
+- Serializes apply with a named mutex, so two helpers cannot apply the same update at once
+- Copies staged files transactionally: temp copies first, then swap in with `.backup`; on any failure rolls back and leaves `.update_pending` in place
+- Removes `.update_pending` only after a successful copy, then cleans up staging
+- Starts the app with `--skip-pending-update` (prevents an update loop if apply failed)
+- `CleanupStaleUpdateFiles()` removes leftover `.update_staging`, `.update_tmp` and `.backup` files on normal startup
+- `RestartApplication()` in `App.xaml.cs`: uses the helper when an update is pending, otherwise exits and starts `Environment.ProcessPath` after the single-instance mutex is released
 
 ### UpdateWindow
 - WPF window showing three states:
@@ -137,12 +154,12 @@ AppContext.BaseDirectory/
 5. Files stream and extract to .update_staging
 6. .update_pending marker created
 7. User chooses "Restart Now"
-8. Application closes
-9. New instance starts
-10. Launcher.ApplyPendingUpdateIfExists() called first
-11. Files copied from .update_staging to app directory
-12. Update marker and staging directory cleaned up
-13. Main app loads and shows v1.2.1
+8. App.RestartApplication() starts helper from .update_staging/SonarQuickMixer.exe and exits
+9. Helper waits for old PID exit, then copies .update_staging to app directory
+   (temp copies, swap with backup, rollback on failure)
+10. On success helper removes .update_pending and tries to clean up .update_staging
+11. Helper starts SonarQuickMixer.exe from the app directory with --skip-pending-update
+12. Main app loads and shows v1.2.1
 ```
 
 ### Delayed Update Scenario
@@ -152,7 +169,7 @@ AppContext.BaseDirectory/
 8. User clicks "Later"
 9. UpdateWindow closes, app continues running
 10. User manually restarts later (or when computer restarts)
-11. Launcher applies update silently
+11. On startup, pending update helper is started and applies update silently
 12. App loads v1.2.1
 ```
 
@@ -224,9 +241,10 @@ No additional changes needed to CI/CD.
    - No arbitrary path traversal (ZIP entries normalized)
    - Old staging directory deleted before new extraction
 
-2. **File Replacement**: Updated files overwrite old ones with backups
-   - Original files saved as `.backup` for recovery if needed
-   - Permissions preserved
+2. **File Replacement**: Updated files are swapped in transactionally
+   - Each new file is first copied to `.update_tmp`, old file to `.backup`
+   - If any swap fails (for example a locked target), previous files are restored and `.update_pending` stays for retry
+   - `.backup` and `.update_tmp` are removed after success; stale leftovers are cleaned up on next startup
 
 3. **Network**: Uses HTTPS for GitHub API and downloads
    - 10-second timeout for API checks
@@ -246,14 +264,15 @@ No additional changes needed to CI/CD.
 - Look at `.update_staging` directory — if it exists but old, delete it
 
 ### Update Applied but Exe Didn't Change
-- Check if app was fully closed before restart
-- Verify `.update_staging` directory was deleted
-- Check `.update_pending` marker was removed
-- Backup files (`.backup`) indicate old versions are still there
+- Check whether apply failed: `.update_pending` is kept only when copying failed
+- Check if app was fully closed before restart; old process must exit before files are replaced
+- `.update_staging` may remain after the first new start because the helper exe was still running; it is deleted on the next app start
+- Stale `.backup`/`.update_tmp` files should be cleaned up on startup
+- Builds older than the helper mechanism (before M1 fix) cannot apply updates automatically and need one manual update
 
 ### Infinite Update Loop
 - Very unlikely, but delete `.update_pending` file manually
-- App will start normally without update
+- App starts normally without update; the helper never returns to a pending update in the same start (`--skip-pending-update`)
 
 ## Future Improvements
 
@@ -271,11 +290,14 @@ To test the update system locally:
 // In App.xaml.cs, manually trigger update check
 _updateService?.CheckForUpdateAsync();
 
-// To test staging, manually create marker:
+// To test staging, copy a published build (including SonarQuickMixer.exe)
+// into .update_staging and create the marker:
 var stagingDir = Path.Combine(AppContext.BaseDirectory, ".update_staging");
 File.WriteAllText(
     Path.Combine(AppContext.BaseDirectory, ".update_pending"),
     stagingDir);
 ```
 
-Then restart the app to see Launcher apply the staged files.
+Then launch the app with no existing instance running: it starts the staged
+`SonarQuickMixer.exe` helper, exits, waits for the copy to finish and relaunches
+the app from the app directory. Add a probe file to staging to confirm the copy.

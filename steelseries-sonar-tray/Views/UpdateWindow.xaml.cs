@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Windows;
 using Application = System.Windows.Application;
 using SonarQuickMixer.Localization;
@@ -94,15 +93,10 @@ public partial class UpdateWindow : Window
 
     private void RestartButton_Click(object sender, RoutedEventArgs e)
     {
-        // Restart the application
-        var exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-        Process.Start(new ProcessStartInfo
+        if (Application.Current is App app)
         {
-            FileName = exePath,
-            UseShellExecute = true
-        });
-
-        Application.Current.Shutdown();
+            app.RestartApplication();
+        }
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e)
