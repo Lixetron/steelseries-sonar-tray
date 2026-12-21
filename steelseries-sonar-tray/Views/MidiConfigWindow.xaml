@@ -1145,7 +1145,7 @@
                                 Margin="0,0,8,0"
                                 Click="ConflictCancel_Click"/>
                         <Button Content="{loc:Tr midi.conflict.confirm}"
-                                Style="{StaticResource FluentAccentButtonStyle}"
+                                Style="{StaticResource FluentDangerButtonStyle}"
                                 Click="ConflictConfirm_Click"/>
                     </StackPanel>
                 </StackPanel>
