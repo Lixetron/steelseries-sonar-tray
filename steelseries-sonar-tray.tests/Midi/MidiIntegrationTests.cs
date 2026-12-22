@@ -1069,6 +1069,88 @@ public class MidiLayoutConstructorTests
     }
 
     [Fact]
+    public void MoveRegion_BesideOwnChild_IsRejectedAndLeavesTreeUnchanged()
+    {
+        var layout = new MidiDeviceLayout
+        {
+            Name = "Tree",
+            Columns = 4,
+            Rows = 2,
+            Regions =
+            [
+                new MidiLayoutRegion { Id = "a", Label = "A", Row = 0, Col = 0 },
+                new MidiLayoutRegion { Id = "b", Label = "B", ParentRegionId = "a", Row = 0, Col = 0 }
+            ],
+            Controls = []
+        };
+
+        Assert.False(MidiLayoutTreeOps.MoveRegion(layout, "a", targetRegionId: "b", MidiLayoutDropZone.Right));
+        Assert.False(MidiLayoutTreeOps.MoveRegion(layout, "a", targetRegionId: "b", MidiLayoutDropZone.Inside));
+
+        var a = layout.Regions.Single(r => r.Id == "a");
+        var b = layout.Regions.Single(r => r.Id == "b");
+        Assert.Null(a.ParentRegionId);
+        Assert.Equal("a", b.ParentRegionId);
+    }
+
+    [Fact]
+    public void PlaceControlBesideRegion_ShiftsSiblingRegions()
+    {
+        var layout = new MidiDeviceLayout
+        {
+            Name = "Mixed",
+            Columns = 4,
+            Rows = 2,
+            Regions =
+            [
+                new MidiLayoutRegion { Id = "p", Row = 0, Col = 0, RowSpan = 2, ColSpan = 4 },
+                new MidiLayoutRegion { Id = "r1", ParentRegionId = "p", Row = 0, Col = 0 },
+                new MidiLayoutRegion { Id = "r2", ParentRegionId = "p", Row = 0, Col = 1 }
+            ],
+            Controls = []
+        };
+        var control = new MidiLayoutControl
+        {
+            Id = "c1", RowSpan = 1, ColSpan = 1, Type = MidiControlType.Button, Label = "C"
+        };
+
+        Assert.True(MidiLayoutTreeOps.PlaceNewControl(
+            layout, control, targetRegionId: "r1", targetControlId: null, MidiLayoutDropZone.Right));
+
+        Assert.Equal("p", control.RegionId);
+        Assert.Equal(1, control.Col);
+        Assert.Equal(2, layout.Regions.Single(r => r.Id == "r2").Col);
+    }
+
+    [Fact]
+    public void PlaceControlInsideRegionWithChildRegions_AvoidsOverlap()
+    {
+        var layout = new MidiDeviceLayout
+        {
+            Name = "Mixed",
+            Columns = 4,
+            Rows = 2,
+            Regions =
+            [
+                new MidiLayoutRegion { Id = "p", Row = 0, Col = 0, RowSpan = 2, ColSpan = 4 },
+                new MidiLayoutRegion { Id = "r1", ParentRegionId = "p", Row = 0, Col = 0, RowSpan = 2, ColSpan = 2 }
+            ],
+            Controls = []
+        };
+        var control = new MidiLayoutControl
+        {
+            Id = "c1", RowSpan = 1, ColSpan = 1, Type = MidiControlType.Button, Label = "C"
+        };
+
+        Assert.True(MidiLayoutTreeOps.PlaceNewControl(
+            layout, control, targetRegionId: "p", targetControlId: null, MidiLayoutDropZone.Inside));
+
+        Assert.Equal("p", control.RegionId);
+        Assert.Equal(0, control.Row);
+        Assert.Equal(2, control.Col);
+    }
+
+    [Fact]
     public void MoveControl_BetweenRegions_UpdatesRegionMembership()
     {
         var layout = new MidiDeviceLayout
@@ -1323,6 +1405,136 @@ public class MidiLayoutConstructorTests
 
             Assert.Contains(store.Bindings, b => b.ControlId == "f1");
             Assert.DoesNotContain(store.Bindings, b => b.ControlId == "f2");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConstructorPaletteDrop_DoesNotInheritSelectedRegionSpans()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-ctor-palette-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(official, "pad.json"), """
+                {
+                  "name": "Pad",
+                  "deviceMatch": ["PalettePad"],
+                  "columns": 4,
+                  "rows": 3,
+                  "regions": [
+                    { "id": "zone", "label": "Zone", "row": 0, "col": 0, "rowSpan": 3, "colSpan": 4 }
+                  ],
+                  "controls": [
+                    { "id": "b1", "regionId": "zone", "row": 0, "col": 0, "type": "button", "label": "B1" },
+                    { "id": "b2", "regionId": "zone", "row": 1, "col": 0, "type": "button", "label": "B2" }
+                  ]
+                }
+                """);
+
+            var catalog = new PresetCatalog(official, user);
+            using var midi = new MidiControlService(
+                new SonarQuickMixer.Settings.AppSettings(),
+                new MidiMappingStore(Path.Combine(root, "m.json")));
+            using var controller = new MidiConfigController(midi, catalog);
+            controller.SelectedDeviceName = "PalettePad";
+            controller.EnterLayoutConstructor();
+
+            controller.SelectConstructorRegion("zone");
+            controller.SyncDraftSpansFromRegion("zone");
+            Assert.Equal(3, controller.DraftRowSpan);
+            Assert.Equal(4, controller.DraftColSpan);
+
+            Assert.True(controller.ConstructorDrop(
+                "palette:Button",
+                targetRegionId: "zone",
+                targetControlId: null,
+                MidiLayoutDropZone.Inside));
+
+            var added = controller.Controls.Single(c => c.Id is not ("b1" or "b2"));
+            Assert.Equal(1, added.RowSpan);
+            Assert.Equal(1, added.ColSpan);
+            Assert.Equal(1, controller.Controls.Single(c => c.Id == "b1").RowSpan);
+            Assert.Equal(1, controller.Controls.Single(c => c.Id == "b2").RowSpan);
+
+            Assert.True(controller.ConstructorDrop(
+                "palette:Area",
+                targetRegionId: "zone",
+                targetControlId: null,
+                MidiLayoutDropZone.Inside));
+
+            Assert.Contains(controller.ConstructorRoots.OfType<BlueprintRegionVm>(), r =>
+                r.Id == "zone"
+                && r.Children.OfType<BlueprintRegionVm>().Any(child => child.RowSpan == 1 && child.ColSpan == 1));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConstructorDrop_MoveControlToOwnRegionEdge_StaysInRegion()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-ctor-edge-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(official, "pad.json"), """
+                {
+                  "name": "Pad",
+                  "deviceMatch": ["EdgePad"],
+                  "columns": 2,
+                  "rows": 3,
+                  "regions": [
+                    { "id": "strips", "row": 0, "col": 0, "rowSpan": 1, "colSpan": 2 },
+                    { "id": "strip1", "parentRegionId": "strips", "row": 0, "col": 0 },
+                    { "id": "strip2", "parentRegionId": "strips", "row": 0, "col": 1 }
+                  ],
+                  "controls": [
+                    { "id": "m1", "regionId": "strip1", "row": 0, "col": 0, "type": "button", "label": "M" },
+                    { "id": "sel1", "regionId": "strip1", "row": 1, "col": 0, "type": "button", "label": "SEL" }
+                  ]
+                }
+                """);
+
+            var catalog = new PresetCatalog(official, user);
+            using var midi = new MidiControlService(
+                new SonarQuickMixer.Settings.AppSettings(),
+                new MidiMappingStore(Path.Combine(root, "m.json")));
+            using var controller = new MidiConfigController(midi, catalog);
+            controller.SelectedDeviceName = "EdgePad";
+            controller.EnterLayoutConstructor();
+
+            Assert.True(controller.ConstructorDrop(
+                "control:sel1",
+                targetRegionId: "strip1",
+                targetControlId: null,
+                MidiLayoutDropZone.Right));
+
+            var sel1 = controller.Controls.Single(c => c.Id == "sel1");
+            Assert.Equal("strip1", sel1.RegionId);
+            Assert.Contains(controller.ConstructorRoots.OfType<BlueprintRegionVm>(), r =>
+                r.Id == "strips"
+                && r.Children.OfType<BlueprintRegionVm>().Single(c => c.Id == "strip1")
+                    .Children.OfType<BlueprintControlVm>().Any(c => c.Id == "sel1"));
         }
         finally
         {

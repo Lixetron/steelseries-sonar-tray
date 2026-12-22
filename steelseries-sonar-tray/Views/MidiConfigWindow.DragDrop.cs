@@ -171,6 +171,19 @@ public partial class MidiConfigWindow
         || payload.Equals("palette:Region", StringComparison.OrdinalIgnoreCase)
         || payload.StartsWith("region:", StringComparison.OrdinalIgnoreCase);
 
+    private bool IsControlPayloadFromRegion(string payload, string regionId)
+    {
+        if (!payload.StartsWith(ControlDragPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var id = payload[ControlDragPrefix.Length..];
+        return _controller.Controls.Any(c =>
+            string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.RegionId, regionId, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static string? GetDragSourceId(string payload)
     {
         if (payload.StartsWith(ControlDragPrefix, StringComparison.OrdinalIgnoreCase))
@@ -203,7 +216,7 @@ public partial class MidiConfigWindow
             return false;
         }
 
-        _controller.SetDropSlotPreview(slot, dragSourceId, shiftRegions: IsAreaPayload(payload));
+        _controller.SetDropSlotPreview(slot, dragSourceId);
         return true;
     }
 
@@ -287,7 +300,7 @@ public partial class MidiConfigWindow
             return false;
         }
 
-        _controller.SetDropSlotPreview(slot, dragSourceId, shiftRegions: IsAreaPayload(payload));
+        _controller.SetDropSlotPreview(slot, dragSourceId);
         return true;
     }
 
@@ -680,11 +693,14 @@ public partial class MidiConfigWindow
             return;
         }
 
+        // Controls already inside this area stay inside it even when dropped near its edge.
+        var keepInsideRegion = IsControlPayloadFromRegion(payload, region.Id);
+
         var pos = e.GetPosition(element);
         var zone = MidiLayoutTreeOps.ResolveDropZone(pos.X, pos.Y, element.ActualWidth, element.ActualHeight);
 
         // 2) Edge of this area chrome → insert beside it among siblings.
-        if (zone != MidiLayoutDropZone.Inside)
+        if (zone != MidiLayoutDropZone.Inside && !keepInsideRegion)
         {
             if (TryPreviewBesideFormCell(payload, element, region, e, dragSourceId))
             {
@@ -734,7 +750,10 @@ public partial class MidiConfigWindow
             return;
         }
 
-        if (_controller.ActiveDropSlot is { } slot)
+        var keepInsideRegion = IsControlPayloadFromRegion(payload, region.Id);
+        if (_controller.ActiveDropSlot is { } slot
+            && (!keepInsideRegion
+                || string.Equals(slot.ParentRegionId, region.Id, StringComparison.OrdinalIgnoreCase)))
         {
             _controller.ConstructorDropToSlot(payload, slot);
         }

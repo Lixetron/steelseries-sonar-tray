@@ -158,7 +158,7 @@ public static class MidiLayoutTreeOps
         if (zone == MidiLayoutDropZone.Inside)
         {
             region.ParentRegionId = target.Id;
-            var (row, col) = FindFreeCellAmongSiblings(layout, target.Id, isRegion: true);
+            var (row, col) = FindFreeCellAmongSiblings(layout, target.Id, region.RowSpan, region.ColSpan);
             region.Row = row;
             region.Col = col;
             layout.Regions.Add(region);
@@ -213,7 +213,7 @@ public static class MidiLayoutTreeOps
             if (zone == MidiLayoutDropZone.Inside)
             {
                 control.RegionId = target.Id;
-                var (row, col) = FindFreeCellAmongSiblings(layout, target.Id, isRegion: false);
+                var (row, col) = FindFreeCellAmongSiblings(layout, target.Id, control.RowSpan, control.ColSpan);
                 control.Row = row;
                 control.Col = col;
                 layout.Controls.Add(control);
@@ -228,7 +228,7 @@ public static class MidiLayoutTreeOps
         }
 
         control.RegionId = null;
-        var free = FindFreeCellAmongSiblings(layout, null, isRegion: false);
+        var free = FindFreeCellAmongSiblings(layout, null, control.RowSpan, control.ColSpan);
         control.Row = free.Row;
         control.Col = free.Col;
         layout.Controls.Add(control);
@@ -256,6 +256,14 @@ public static class MidiLayoutTreeOps
             return false;
         }
 
+        // Dropping near the edge of its own region must not reparent the control into the parent grid.
+        if (string.IsNullOrWhiteSpace(targetControlId)
+            && !string.IsNullOrWhiteSpace(targetRegionId)
+            && string.Equals(control.RegionId, targetRegionId, StringComparison.OrdinalIgnoreCase))
+        {
+            zone = MidiLayoutDropZone.Inside;
+        }
+
         layout.Controls.Remove(control);
         if (PlaceNewControl(layout, control, targetRegionId, targetControlId, zone))
         {
@@ -279,44 +287,42 @@ public static class MidiLayoutTreeOps
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(targetRegionId)
-            && string.Equals(regionId, targetRegionId, StringComparison.OrdinalIgnoreCase))
+        MidiLayoutRegion? target = null;
+        if (!string.IsNullOrWhiteSpace(targetRegionId))
         {
-            return false;
-        }
+            target = layout.Regions.FirstOrDefault(r =>
+                string.Equals(r.Id, targetRegionId, StringComparison.OrdinalIgnoreCase));
+            if (target is null
+                || string.Equals(region.Id, target.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
 
-        // Prevent cycles: cannot move into own descendant.
-        if (!string.IsNullOrWhiteSpace(targetRegionId)
-            && zone == MidiLayoutDropZone.Inside
-            && IsDescendantRegion(layout, ancestorId: regionId, candidateId: targetRegionId!))
-        {
-            return false;
+            // Prevent cycles for any drop zone: the future parent cannot be the region itself or its descendant.
+            var futureParentId = zone == MidiLayoutDropZone.Inside ? target.Id : target.ParentRegionId;
+            if (!string.IsNullOrWhiteSpace(futureParentId)
+                && IsDescendantRegion(layout, ancestorId: regionId, candidateId: futureParentId))
+            {
+                return false;
+            }
         }
 
         layout.Regions.Remove(region);
 
-        if (string.IsNullOrWhiteSpace(targetRegionId))
+        if (target is null)
         {
             region.ParentRegionId = null;
-            var free = FindFreeCellAmongSiblings(layout, null, isRegion: true);
+            var free = FindFreeCellAmongSiblings(layout, null, region.RowSpan, region.ColSpan);
             region.Row = free.Row;
             region.Col = free.Col;
             layout.Regions.Add(region);
             return true;
         }
 
-        var target = layout.Regions.FirstOrDefault(r =>
-            string.Equals(r.Id, targetRegionId, StringComparison.OrdinalIgnoreCase));
-        if (target is null)
-        {
-            layout.Regions.Add(region);
-            return false;
-        }
-
         if (zone == MidiLayoutDropZone.Inside)
         {
             region.ParentRegionId = target.Id;
-            var free = FindFreeCellAmongSiblings(layout, target.Id, isRegion: true);
+            var free = FindFreeCellAmongSiblings(layout, target.Id, region.RowSpan, region.ColSpan);
             region.Row = free.Row;
             region.Col = free.Col;
             layout.Regions.Add(region);
@@ -375,7 +381,7 @@ public static class MidiLayoutTreeOps
     {
         if (before is null)
         {
-            var free = FindFreeCellAmongSiblings(layout, parentId, isRegion: true);
+            var free = FindFreeCellAmongSiblings(layout, parentId, region.RowSpan, region.ColSpan);
             region.Row = free.Row;
             region.Col = free.Col;
             return;
@@ -396,11 +402,11 @@ public static class MidiLayoutTreeOps
         control.RegionId = slot.ParentRegionId;
         if (slot.Axis == MidiLayoutShiftAxis.Horizontal)
         {
-            ShiftControlCols(layout, slot.ParentRegionId, fromCol: slot.Col);
+            ShiftSiblingCols(layout, slot.ParentRegionId, fromCol: slot.Col);
         }
         else
         {
-            ShiftControlRows(layout, slot.ParentRegionId, fromRow: slot.Row);
+            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row);
         }
 
         control.Row = Math.Max(0, slot.Row);
@@ -434,11 +440,11 @@ public static class MidiLayoutTreeOps
         region.ParentRegionId = slot.ParentRegionId;
         if (slot.Axis == MidiLayoutShiftAxis.Horizontal)
         {
-            ShiftSiblings(layout, slot.ParentRegionId, fromCol: slot.Col, isRegion: true);
+            ShiftSiblingCols(layout, slot.ParentRegionId, fromCol: slot.Col);
         }
         else
         {
-            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row, isRegion: true);
+            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row);
         }
 
         region.Row = Math.Max(0, slot.Row);
@@ -560,11 +566,11 @@ public static class MidiLayoutTreeOps
         control.RegionId = slot.ParentRegionId;
         if (slot.Axis == MidiLayoutShiftAxis.Horizontal)
         {
-            ShiftControlCols(layout, slot.ParentRegionId, fromCol: slot.Col);
+            ShiftSiblingCols(layout, slot.ParentRegionId, fromCol: slot.Col);
         }
         else
         {
-            ShiftControlRows(layout, slot.ParentRegionId, fromRow: slot.Row);
+            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row);
         }
 
         control.Row = slot.Row;
@@ -581,11 +587,11 @@ public static class MidiLayoutTreeOps
         region.ParentRegionId = slot.ParentRegionId;
         if (slot.Axis == MidiLayoutShiftAxis.Horizontal)
         {
-            ShiftSiblings(layout, slot.ParentRegionId, fromCol: slot.Col, isRegion: true);
+            ShiftSiblingCols(layout, slot.ParentRegionId, fromCol: slot.Col);
         }
         else
         {
-            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row, isRegion: true);
+            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row);
         }
 
         region.Row = slot.Row;
@@ -760,52 +766,42 @@ public static class MidiLayoutTreeOps
         MidiLayoutRegion target,
         MidiLayoutDropZone zone)
     {
-        control.Row = target.Row;
-        control.Col = target.Col;
-        switch (zone)
+        var slot = SlotBesideRegion(target, zone, control.RowSpan, control.ColSpan);
+        control.RegionId = slot.ParentRegionId;
+        if (slot.Axis == MidiLayoutShiftAxis.Horizontal)
         {
-            case MidiLayoutDropZone.Left:
-                control.Col = Math.Max(0, target.Col - 1);
-                break;
-            case MidiLayoutDropZone.Right:
-                control.Col = target.Col + target.ColSpan;
-                break;
-            case MidiLayoutDropZone.Top:
-                control.Row = Math.Max(0, target.Row - 1);
-                break;
-            case MidiLayoutDropZone.Bottom:
-                control.Row = target.Row + target.RowSpan;
-                break;
+            ShiftSiblingCols(layout, slot.ParentRegionId, fromCol: slot.Col);
         }
+        else
+        {
+            ShiftSiblingRows(layout, slot.ParentRegionId, fromRow: slot.Row);
+        }
+
+        control.Row = slot.Row;
+        control.Col = slot.Col;
     }
 
-    private static void ShiftSiblings(MidiDeviceLayout layout, string? parentId, int fromCol, bool isRegion)
+    private static void ShiftSiblingCols(MidiDeviceLayout layout, string? parentId, int fromCol)
     {
         foreach (var r in layout.Regions.Where(r => SameParent(r.ParentRegionId, parentId) && r.Col >= fromCol))
         {
             r.Col++;
         }
-    }
 
-    private static void ShiftSiblingRows(MidiDeviceLayout layout, string? parentId, int fromRow, bool isRegion)
-    {
-        foreach (var r in layout.Regions.Where(r => SameParent(r.ParentRegionId, parentId) && r.Row >= fromRow))
-        {
-            r.Row++;
-        }
-    }
-
-    private static void ShiftControlCols(MidiDeviceLayout layout, string? regionId, int fromCol)
-    {
-        foreach (var c in layout.Controls.Where(c => SameParent(c.RegionId, regionId) && c.Col >= fromCol))
+        foreach (var c in layout.Controls.Where(c => SameParent(c.RegionId, parentId) && c.Col >= fromCol))
         {
             c.Col++;
         }
     }
 
-    private static void ShiftControlRows(MidiDeviceLayout layout, string? regionId, int fromRow)
+    private static void ShiftSiblingRows(MidiDeviceLayout layout, string? parentId, int fromRow)
     {
-        foreach (var c in layout.Controls.Where(c => SameParent(c.RegionId, regionId) && c.Row >= fromRow))
+        foreach (var r in layout.Regions.Where(r => SameParent(r.ParentRegionId, parentId) && r.Row >= fromRow))
+        {
+            r.Row++;
+        }
+
+        foreach (var c in layout.Controls.Where(c => SameParent(c.RegionId, parentId) && c.Row >= fromRow))
         {
             c.Row++;
         }
@@ -814,32 +810,34 @@ public static class MidiLayoutTreeOps
     private static (int Row, int Col) FindFreeCellAmongSiblings(
         MidiDeviceLayout layout,
         string? parentId,
-        bool isRegion)
+        int rowSpan,
+        int colSpan)
     {
-        var occupied = new HashSet<(int, int)>();
-        if (isRegion)
+        rowSpan = Math.Max(1, rowSpan);
+        colSpan = Math.Max(1, colSpan);
+        var occupied = new List<(int Row, int Col, int RowSpan, int ColSpan)>();
+        foreach (var r in layout.Regions.Where(r => SameParent(r.ParentRegionId, parentId)))
         {
-            foreach (var r in layout.Regions.Where(r => SameParent(r.ParentRegionId, parentId)))
-            {
-                occupied.Add((r.Row, r.Col));
-            }
+            occupied.Add((r.Row, r.Col, Math.Max(1, r.RowSpan), Math.Max(1, r.ColSpan)));
         }
-        else
+
+        foreach (var c in layout.Controls.Where(c => SameParent(c.RegionId, parentId)))
         {
-            foreach (var c in layout.Controls.Where(c => SameParent(c.RegionId, parentId)))
-            {
-                occupied.Add((c.Row, c.Col));
-            }
+            occupied.Add((c.Row, c.Col, Math.Max(1, c.RowSpan), Math.Max(1, c.ColSpan)));
         }
 
         for (var row = 0; row < 32; row++)
         {
             for (var col = 0; col < 24; col++)
             {
-                if (occupied.Add((row, col)))
+                if (occupied.Any(o =>
+                        row < o.Row + o.RowSpan && o.Row < row + rowSpan
+                        && col < o.Col + o.ColSpan && o.Col < col + colSpan))
                 {
-                    return (row, col);
+                    continue;
                 }
+
+                return (row, col);
             }
         }
 

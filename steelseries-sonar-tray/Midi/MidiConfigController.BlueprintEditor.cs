@@ -57,8 +57,6 @@ public partial class MidiConfigController
             {
                 var region = _draftLayout.Regions.First(r =>
                     string.Equals(r.Id, regionId, StringComparison.OrdinalIgnoreCase));
-                region.RowSpan = DraftRowSpan;
-                region.ColSpan = DraftColSpan;
                 region.HideBorder = DraftHideBorder;
                 region.KeepSpacing = DraftKeepSpacing;
                 region.ContentJustify = DraftContentJustify;
@@ -144,8 +142,6 @@ public partial class MidiConfigController
             {
                 Id = regionId,
                 Label = string.IsNullOrWhiteSpace(DraftControlLabel) ? string.Empty : DraftControlLabel.Trim(),
-                RowSpan = DraftRowSpan,
-                ColSpan = DraftColSpan,
                 HideBorder = DraftHideBorder,
                 KeepSpacing = DraftKeepSpacing,
                 ContentJustify = DraftContentJustify,
@@ -825,8 +821,9 @@ public partial class MidiConfigController
         Label = string.IsNullOrWhiteSpace(DraftControlLabel)
             ? DefaultLabelForType(controlType, 0, 0)
             : DraftControlLabel.Trim(),
-        RowSpan = DraftRowSpan,
-        ColSpan = DraftColSpan,
+        // Palette items always start 1x1; draft spans belong to the selected element, not the next one.
+        RowSpan = 1,
+        ColSpan = 1,
         DefaultMode = controlType switch
         {
             MidiControlType.Encoder => MidiValueMode.Relative,
@@ -1016,11 +1013,10 @@ public partial class MidiConfigController
     /// Show dashed insert slot under <paramref name="parentRegionId"/> (null = root),
     /// temporarily shifting sibling VMs so the slot occupies space.
     /// </summary>
-    /// <param name="shiftRegions">True when inserting an area (shift region siblings); false for controls.</param>
+    /// <param name="excludeControlOrRegionId">Drag source excluded from the sibling shift.</param>
     public void SetDropSlotPreview(
         MidiDropSlot slot,
-        string? excludeControlOrRegionId = null,
-        bool shiftRegions = false)
+        string? excludeControlOrRegionId = null)
     {
         if (!IsLayoutConstructorMode)
         {
@@ -1050,12 +1046,6 @@ public partial class MidiConfigController
         foreach (var node in parentChildren.ToList())
         {
             if (node is not IBlueprintFormCell cell || cell.IsDropSlot)
-            {
-                continue;
-            }
-
-            var isRegion = cell is BlueprintRegionVm;
-            if (shiftRegions != isRegion)
             {
                 continue;
             }
