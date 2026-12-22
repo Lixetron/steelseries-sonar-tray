@@ -1712,6 +1712,75 @@ public class MidiControlStateStoreTests
     }
 
     [Fact]
+    public async Task MidiControlService_SnapshotRefresh_AppliesExternalChangeWhenIdle()
+    {
+        using var midi = new MidiControlService(
+            new SonarQuickMixer.Settings.AppSettings(),
+            new MidiMappingStore(Path.Combine(Path.GetTempPath(), $"midi-cache-{Guid.NewGuid():N}.json")));
+
+        var binding = new MidiBinding
+        {
+            DeviceName = "Pad",
+            Controller = 1,
+            ChannelId = "game",
+            Mode = MidiValueMode.Absolute,
+            Action = MidiBindingAction.Volume
+        };
+        var streamingBinding = new MidiBinding
+        {
+            DeviceName = "Pad",
+            Controller = 2,
+            ChannelId = "game",
+            Path = SonarMixerPath.Streaming,
+            Mode = MidiValueMode.Absolute,
+            Action = MidiBindingAction.Volume
+        };
+
+        var version = midi.VolumeStateVersion;
+        Assert.True(midi.SyncVolumeCachesFromSnapshot(SnapshotWithGameVolume(0.5f), version));
+        Assert.Equal(0.5f, await midi.GetCurrentVolumeAsync(binding), precision: 5);
+        Assert.True(midi.IsSameAsLastSonarWrite(binding, 0.5f));
+
+        // External change to 0.3: encoder starts from 0.3, fader at previous 0.5 must write.
+        version = midi.VolumeStateVersion;
+        Assert.True(midi.SyncVolumeCachesFromSnapshot(SnapshotWithGameVolume(0.3f, 1.5f), version));
+        Assert.Equal(0.3f, await midi.GetCurrentVolumeAsync(binding), precision: 5);
+        Assert.Equal(1f, await midi.GetCurrentVolumeAsync(streamingBinding), precision: 5);
+        Assert.True(midi.IsSameAsLastSonarWrite(binding, 0.3f));
+        Assert.False(midi.IsSameAsLastSonarWrite(binding, 0.5f));
+
+        // A slow poll started before newer cache state must not overwrite it.
+        var stalePollVersion = midi.VolumeStateVersion;
+        Assert.True(midi.SyncVolumeCachesFromSnapshot(SnapshotWithGameVolume(0.3f), stalePollVersion));
+        Assert.False(midi.SyncVolumeCachesFromSnapshot(SnapshotWithGameVolume(0.9f), stalePollVersion));
+        Assert.Equal(0.3f, await midi.GetCurrentVolumeAsync(binding), precision: 5);
+
+        // While MIDI is active, a stale snapshot must not overwrite the caches.
+        midi.EnqueueAbsoluteVolume(binding, rawValue: 127);
+        Assert.True(midi.WasRecentlyActive());
+        Assert.False(midi.SyncVolumeCachesFromSnapshot(SnapshotWithGameVolume(0.7f)));
+        Assert.Equal(1f, await midi.GetCurrentVolumeAsync(binding), precision: 5);
+        Assert.True(midi.IsSameAsLastSonarWrite(binding, 0.3f));
+        Assert.False(midi.IsSameAsLastSonarWrite(binding, 0.7f));
+    }
+
+    private static SonarMixerSnapshot SnapshotWithGameVolume(float volume, float? streamingVolume = null) => new()
+    {
+        IsStreamerMode = false,
+        EnabledChannels = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "game" },
+        Channels = new Dictionary<string, SonarChannelSettings>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["game"] = new()
+            {
+                Monitoring = new SonarChannelState { Volume = volume },
+                Streaming = streamingVolume is float streaming
+                    ? new SonarChannelState { Volume = streaming }
+                    : null
+            }
+        }
+    };
+
+    [Fact]
     public void MidiControlService_TryGetAbsoluteVisual_PrefersPersistedPosition()
     {
         var root = Path.Combine(Path.GetTempPath(), $"midi-visual-{Guid.NewGuid():N}");

@@ -28,7 +28,7 @@ public sealed class MidiControlService : IDisposable
     private readonly object _sync = new();
     private readonly SemaphoreSlim _actionGate = new(1, 1);
     private readonly Dictionary<string, float> _volumeCache = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>Last volume successfully written to Sonar per channel|path — skip redundant PUTs.</summary>
+    /// <summary>Last volume known on Sonar per channel|path — skip redundant PUTs.</summary>
     private readonly Dictionary<string, float> _lastSonarWrittenVolumes = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Last known mute state per channel key for LED feedback diffing.</summary>
     private readonly Dictionary<string, bool> _muteCache = new(StringComparer.OrdinalIgnoreCase);
@@ -62,6 +62,8 @@ public sealed class MidiControlService : IDisposable
     private bool _enabled;
     private bool _disposed;
     private bool _absoluteRestoreRunning;
+    private bool _volumeDrainInProgress;
+    private long _volumeStateVersion;
     private DateTime _lastActionUtc = DateTime.MinValue;
     private DateTime _lastSonarWriteUtc = DateTime.MinValue;
 
@@ -128,12 +130,24 @@ public sealed class MidiControlService : IDisposable
         var windowMs = window?.TotalMilliseconds ?? MidiActiveWindowMs;
         lock (_sync)
         {
-            if (_pendingAbsoluteVolumes.Count > 0 || _pendingRelativeTicks.Count > 0)
-            {
-                return true;
-            }
+            return WasRecentlyActiveNoLock(DateTime.UtcNow, windowMs);
+        }
+    }
 
-            return (DateTime.UtcNow - _lastActionUtc).TotalMilliseconds < windowMs;
+    private bool WasRecentlyActiveNoLock(DateTime nowUtc, double windowMs) =>
+        _volumeDrainInProgress
+        || _pendingAbsoluteVolumes.Count > 0
+        || _pendingRelativeTicks.Count > 0
+        || (nowUtc - _lastActionUtc).TotalMilliseconds < windowMs;
+
+    internal long VolumeStateVersion
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _volumeStateVersion;
+            }
         }
     }
 
@@ -439,7 +453,7 @@ public sealed class MidiControlService : IDisposable
         && binding.Action == MidiBindingAction.Volume
         && !binding.IsNote;
 
-    private void EnqueueAbsoluteVolume(MidiBinding binding, int rawValue)
+    internal void EnqueueAbsoluteVolume(MidiBinding binding, int rawValue)
     {
         var key = FaderPriorityGuard.ChannelKey(binding.ChannelId, binding.Path);
         var preview = MidiValueParser.ToNormalizedVolume(binding.IsPitchBend, rawValue);
@@ -477,6 +491,9 @@ public sealed class MidiControlService : IDisposable
             {
                 _pendingRelativeTicks[key] = (binding, ticks);
             }
+
+            _lastActionUtc = DateTime.UtcNow;
+            _volumeStateVersion++;
         }
     }
 
@@ -485,6 +502,11 @@ public sealed class MidiControlService : IDisposable
         if (!await _actionGate.WaitAsync(0).ConfigureAwait(false))
         {
             return;
+        }
+
+        lock (_sync)
+        {
+            _volumeDrainInProgress = true;
         }
 
         try
@@ -605,6 +627,11 @@ public sealed class MidiControlService : IDisposable
         }
         finally
         {
+            lock (_sync)
+            {
+                _volumeDrainInProgress = false;
+            }
+
             _actionGate.Release();
         }
 
@@ -723,7 +750,7 @@ public sealed class MidiControlService : IDisposable
         return BuildNotification(binding, updated, volume, mutedFallback: mutedNow);
     }
 
-    private async Task<float> GetCurrentVolumeAsync(MidiBinding binding)
+    internal async Task<float> GetCurrentVolumeAsync(MidiBinding binding)
     {
         var key = FaderPriorityGuard.ChannelKey(binding.ChannelId, binding.Path);
         lock (_sync)
@@ -754,10 +781,11 @@ public sealed class MidiControlService : IDisposable
         lock (_sync)
         {
             _volumeCache[key] = Math.Clamp(volume, 0f, 1f);
+            _volumeStateVersion++;
         }
     }
 
-    private bool IsSameAsLastSonarWrite(MidiBinding binding, float volume)
+    internal bool IsSameAsLastSonarWrite(MidiBinding binding, float volume)
     {
         var key = FaderPriorityGuard.ChannelKey(binding.ChannelId, binding.Path);
         var clamped = Math.Clamp(volume, 0f, 1f);
@@ -774,6 +802,7 @@ public sealed class MidiControlService : IDisposable
         lock (_sync)
         {
             _lastSonarWrittenVolumes[key] = Math.Clamp(volume, 0f, 1f);
+            _volumeStateVersion++;
         }
     }
 
@@ -783,6 +812,7 @@ public sealed class MidiControlService : IDisposable
         lock (_sync)
         {
             _lastSonarWrittenVolumes[key] = Math.Clamp(volume, 0f, 1f);
+            _volumeStateVersion++;
         }
     }
 
@@ -944,30 +974,12 @@ public sealed class MidiControlService : IDisposable
                 return;
             }
 
+            var activityVersion = VolumeStateVersion;
             var snapshot = await _apiClient.GetMixerSnapshotAsync().ConfigureAwait(false);
             var absolute = _mappingStore.Bindings
                 .Where(b => b.HasSonarChannel && b.Mode == MidiValueMode.Absolute && !b.IsMotorized && !b.IsNote);
 
-            foreach (var binding in absolute)
-            {
-                if (snapshot.Channels.TryGetValue(SonarChannels.NormalizeChannel(binding.ChannelId), out var settings))
-                {
-                    var state = binding.Path == SonarMixerPath.Streaming ? settings.Streaming : settings.Monitoring;
-                    if (state?.Volume is float v)
-                    {
-                        var key = FaderPriorityGuard.ChannelKey(binding.ChannelId, binding.Path);
-                        lock (_sync)
-                        {
-                            if (!_volumeCache.ContainsKey(key))
-                            {
-                                _volumeCache[key] = v;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!WasRecentlyActive())
+            if (SyncVolumeCachesFromSnapshot(snapshot, activityVersion))
             {
                 _faderGuard.ObserveSnapshot(snapshot, absolute);
             }
@@ -978,6 +990,65 @@ public sealed class MidiControlService : IDisposable
         {
             // Snapshot poll is best-effort.
         }
+    }
+
+    /// <summary>
+    /// Mirrors Sonar volumes from a poll snapshot into the caches. When MIDI is idle and no
+    /// volume state changed since <paramref name="activityVersion"/> was captured, the snapshot
+    /// is authoritative and also updates last-written volumes so external Sonar changes are not
+    /// skipped as redundant PUTs.
+    /// </summary>
+    /// <returns>True when the snapshot was allowed to overwrite cached values.</returns>
+    internal bool SyncVolumeCachesFromSnapshot(
+        SonarMixerSnapshot snapshot,
+        long? activityVersion = null)
+    {
+        var now = DateTime.UtcNow;
+        lock (_sync)
+        {
+            var canOverwrite = !WasRecentlyActiveNoLock(now, MidiActiveWindowMs)
+                               && (activityVersion is null || activityVersion == _volumeStateVersion);
+            foreach (var (channelName, settings) in snapshot.Channels)
+            {
+                if (!SonarChannels.IsValidChannel(channelName))
+                {
+                    continue;
+                }
+
+                var channel = SonarChannels.NormalizeChannel(channelName);
+                SyncSnapshotVolume(channel, SonarMixerPath.Monitoring, settings.Monitoring, canOverwrite);
+                SyncSnapshotVolume(channel, SonarMixerPath.Streaming, settings.Streaming, canOverwrite);
+            }
+
+            return canOverwrite;
+        }
+    }
+
+    private void SyncSnapshotVolume(
+        string channelId,
+        SonarMixerPath path,
+        SonarChannelState? state,
+        bool overwrite)
+    {
+        if (state?.Volume is not float volume)
+        {
+            return;
+        }
+
+        var key = FaderPriorityGuard.ChannelKey(channelId, path);
+        var clamped = Math.Clamp(volume, 0f, 1f);
+        if (!overwrite && _volumeCache.ContainsKey(key))
+        {
+            return;
+        }
+
+        _volumeCache[key] = clamped;
+        if (overwrite)
+        {
+            _lastSonarWrittenVolumes[key] = clamped;
+        }
+
+        _volumeStateVersion++;
     }
 
     /// <summary>Re-reads Sonar state and pushes all config-driven LED feedback.</summary>
