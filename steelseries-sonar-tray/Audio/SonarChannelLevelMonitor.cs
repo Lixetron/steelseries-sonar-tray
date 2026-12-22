@@ -95,7 +95,7 @@ public sealed class SonarChannelLevelMonitor : IDisposable
 
     private void RefreshDevices(bool force)
     {
-        if (!force && _devices.Count > 0 && DateTime.UtcNow - _lastDeviceRefreshUtc < DeviceRefreshInterval)
+        if (!force && DateTime.UtcNow - _lastDeviceRefreshUtc < DeviceRefreshInterval)
         {
             return;
         }
