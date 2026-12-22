@@ -2056,6 +2056,69 @@ public class MidiControlStateStoreTests
 public class MidiBindingDraftsSaveTests
 {
     [Fact]
+    public void ClearBinding_RemovesOnlySelectedDeviceBindings_WithSameControlId()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-clear-binding-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(official, "shared.json"), """
+                {
+                  "name": "Shared",
+                  "deviceMatch": ["DeviceA", "DeviceB"],
+                  "columns": 1,
+                  "rows": 1,
+                  "controls": [
+                    { "id": "f1", "row": 0, "col": 0, "type": "fader", "label": "F1", "controller": 1 }
+                  ]
+                }
+                """);
+
+            var store = new MidiMappingStore(Path.Combine(root, "midi-mappings.json"));
+            store.Upsert(new MidiBinding
+            {
+                DeviceName = "DeviceA",
+                Controller = 1,
+                ControlId = "f1",
+                ChannelId = "game",
+                Mode = MidiValueMode.Absolute,
+                Action = MidiBindingAction.Volume
+            });
+            store.Upsert(new MidiBinding
+            {
+                DeviceName = "DeviceB",
+                Controller = 1,
+                ControlId = "f1",
+                ChannelId = "media",
+                Mode = MidiValueMode.Absolute,
+                Action = MidiBindingAction.Volume
+            });
+
+            var catalog = new PresetCatalog(official, user);
+            using var midi = new MidiControlService(new SonarQuickMixer.Settings.AppSettings(), store);
+            using var controller = new MidiConfigController(midi, catalog);
+            controller.SelectedDeviceName = "DeviceA";
+
+            var f1 = controller.Controls.Single(c => c.Id == "f1");
+            controller.ClearBinding(f1);
+
+            Assert.DoesNotContain(store.Bindings, b => b.DeviceName == "DeviceA" && b.ControlId == "f1");
+            Assert.Contains(store.Bindings, b => b.DeviceName == "DeviceB" && b.ControlId == "f1");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task SaveBindingDrafts_ConflictCancel_LeavesStoreAndDraftsUntouched()
     {
         var root = Path.Combine(Path.GetTempPath(), $"midi-save-cancel-{Guid.NewGuid():N}");

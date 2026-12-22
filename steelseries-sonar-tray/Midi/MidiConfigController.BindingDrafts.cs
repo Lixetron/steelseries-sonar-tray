@@ -248,7 +248,9 @@ public partial class MidiConfigController
         SetBindingDraftDirty(_bindingDrafts.Count > 0);
 
         _midi.MappingStore.RemoveMatching(b =>
-            string.Equals(b.ControlId, control.Id, StringComparison.OrdinalIgnoreCase)
+            (string.Equals(b.ControlId, control.Id, StringComparison.OrdinalIgnoreCase)
+                && (string.IsNullOrWhiteSpace(SelectedDeviceName)
+                    || DevicesShareProduct(b.DeviceName, SelectedDeviceName)))
             || (control.Controller is int cc
                 && b.Controller == cc
                 && b.IsNote == control.IsNote
