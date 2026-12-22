@@ -339,6 +339,7 @@ public partial class MidiConfigController
             }
 
             _draftLayout = layout;
+            SetLayoutDraftDirty(true);
             RebuildConstructorView();
             OnPropertyChanged(nameof(LayoutDisplayName));
             SetStatus(Loc.Text("midi.status.layoutImportedIntoEditor", layout.Name));

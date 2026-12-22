@@ -1334,6 +1334,70 @@ public class MidiLayoutConstructorTests
     }
 
     [Fact]
+    public void Constructor_Edits_MarkLayoutDirty_AndPromptOnDeviceSwitch()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-ctor-dirty-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(official, "pad.json"), """
+                {
+                  "name": "Pad",
+                  "deviceMatch": ["DirtyPad"],
+                  "columns": 2,
+                  "rows": 1,
+                  "controls": [
+                    { "id": "f1", "row": 0, "col": 0, "type": "fader", "label": "F1", "controller": 1 },
+                    { "id": "f2", "row": 0, "col": 1, "type": "fader", "label": "F2", "controller": 2 }
+                  ]
+                }
+                """);
+
+            var catalog = new PresetCatalog(official, user);
+            using var midi = new MidiControlService(
+                new SonarQuickMixer.Settings.AppSettings(),
+                new MidiMappingStore(Path.Combine(root, "m.json")));
+            using var controller = new MidiConfigController(midi, catalog);
+            controller.SelectedDeviceName = "DirtyPad";
+            controller.EnterLayoutConstructor();
+            Assert.False(controller.HasUnsavedBindingDrafts);
+
+            Assert.True(controller.ConstructorDrop(
+                "control:f1",
+                targetRegionId: null,
+                targetControlId: "f2",
+                MidiLayoutDropZone.Right));
+            Assert.True(controller.HasUnsavedBindingDrafts);
+
+            var prompts = 0;
+            controller.ConfirmDiscardUnsavedAssignments = _ =>
+            {
+                prompts++;
+                return false;
+            };
+            controller.SelectedDeviceName = "OtherPad";
+            Assert.Equal(1, prompts);
+            Assert.Equal("DirtyPad", controller.SelectedDeviceName);
+
+            Assert.True(controller.DeleteDraftControl("f2"));
+            Assert.True(controller.HasUnsavedBindingDrafts);
+            controller.CancelLayoutConstructor(silent: true);
+            Assert.False(controller.HasUnsavedBindingDrafts);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void Constructor_delete_chrome_only_when_selected_removes_that_item_only()
     {
         var root = Path.Combine(Path.GetTempPath(), $"midi-del-{Guid.NewGuid():N}");

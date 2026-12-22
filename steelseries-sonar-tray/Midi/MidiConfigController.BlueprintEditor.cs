@@ -63,6 +63,7 @@ public partial class MidiConfigController
                 region.KeepSpacing = DraftKeepSpacing;
                 region.ContentJustify = DraftContentJustify;
                 region.ContentAlign = DraftContentAlign;
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.addedAreaZone", regionId, zone));
             }
@@ -87,6 +88,7 @@ public partial class MidiConfigController
                 zone);
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.addedControlZone", control.Label, zone));
             }
@@ -100,6 +102,7 @@ public partial class MidiConfigController
             var ok = MidiLayoutTreeOps.MoveControl(_draftLayout, id, targetRegionId, targetControlId, zone);
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.movedControlZone", zone));
             }
@@ -113,6 +116,7 @@ public partial class MidiConfigController
             var ok = MidiLayoutTreeOps.MoveRegion(_draftLayout, id, targetRegionId, zone);
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.movedAreaZone", zone));
             }
@@ -154,6 +158,7 @@ public partial class MidiConfigController
             });
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.addedAreaAt", region.Id, slot.Row, slot.Col));
             }
@@ -177,6 +182,7 @@ public partial class MidiConfigController
             });
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.addedControlAt", control.Label, slot.Row, slot.Col));
             }
@@ -190,6 +196,7 @@ public partial class MidiConfigController
             var ok = MidiLayoutTreeOps.MoveControlToSlot(_draftLayout, id, slot);
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.movedControlTo", slot.Row, slot.Col));
             }
@@ -203,6 +210,7 @@ public partial class MidiConfigController
             var ok = MidiLayoutTreeOps.MoveRegionToSlot(_draftLayout, id, slot);
             if (ok)
             {
+                SetLayoutDraftDirty(true);
                 RebuildConstructorView();
                 SetStatus(Loc.Text("midi.status.movedAreaTo", slot.Row, slot.Col));
             }
@@ -242,6 +250,7 @@ public partial class MidiConfigController
             return false;
         }
 
+        SetLayoutDraftDirty(true);
         RebuildConstructorView();
         SetStatus("midi.status.controlRemoved");
         return true;
@@ -259,6 +268,7 @@ public partial class MidiConfigController
             return false;
         }
 
+        SetLayoutDraftDirty(true);
         RebuildConstructorView();
         SetStatus(deleteContents
             ? "midi.status.areaRemovedWithContents"
@@ -301,6 +311,7 @@ public partial class MidiConfigController
             control.Label = trimmed;
             control.RowSpan = rowSpan;
             control.ColSpan = colSpan;
+            SetLayoutDraftDirty(true);
             RebuildConstructorView();
             SetStatus(Loc.Text("midi.status.controlSpanUpdated", control.Id, rowSpan, colSpan));
             return true;
@@ -338,6 +349,7 @@ public partial class MidiConfigController
                 region.ContentAlign = align;
             }
 
+            SetLayoutDraftDirty(true);
             RebuildConstructorView();
             SetStatus(Loc.Text(
                 "midi.status.areaSpanUpdated",
@@ -465,6 +477,7 @@ public partial class MidiConfigController
 
         if (IsLayoutConstructorMode)
         {
+            SetLayoutDraftDirty(true);
             SetStatus(source == MidiFeedbackSource.None
                 ? Loc.Text("midi.status.feedbackOffSave", control.Label)
                 : Loc.Text("midi.status.feedbackSave", DescribeFeedback(source, style), control.Label));
