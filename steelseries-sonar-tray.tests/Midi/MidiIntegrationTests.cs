@@ -78,9 +78,11 @@ public class MidiValueParserTests
 
     [Theory]
     [InlineData(1, 1)]
-    [InlineData(64, 64)]
+    [InlineData(63, 63)]
+    [InlineData(64, -64)]
     [InlineData(127, -1)]
     [InlineData(65, -63)]
+    [InlineData(0, 0)]
     public void ParseRelativeTicks_TwosComplement(int raw, int expectedTicks)
     {
         Assert.Equal(expectedTicks, MidiValueParser.ParseRelativeTicks(raw, MidiRelativeEncoding.TwosComplement));

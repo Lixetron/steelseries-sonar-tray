@@ -93,8 +93,8 @@ public static class MidiValueParser
             return 0;
         }
 
-        // 1..64 positive, 65..127 as signed (-63..-1)
-        if (value <= 64)
+        // 1..63 positive, 64..127 as signed (-64..-1)
+        if (value <= 63)
         {
             return value;
         }
