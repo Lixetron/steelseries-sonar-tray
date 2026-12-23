@@ -162,7 +162,6 @@ public sealed class MidiControlStateStore : IDisposable
 
     private void FlushIfDirty()
     {
-        Dictionary<string, float> snapshot;
         lock (_sync)
         {
             if (!_dirty)
@@ -171,10 +170,8 @@ public sealed class MidiControlStateStore : IDisposable
             }
 
             _dirty = false;
-            snapshot = new Dictionary<string, float>(_volumes, StringComparer.OrdinalIgnoreCase);
+            SaveSnapshot(new Dictionary<string, float>(_volumes, StringComparer.OrdinalIgnoreCase));
         }
-
-        SaveSnapshot(snapshot);
     }
 
     private void Load()
@@ -209,6 +206,7 @@ public sealed class MidiControlStateStore : IDisposable
         }
         catch
         {
+            JsonFileStore.PreserveCorrupt(_path);
             lock (_sync)
             {
                 _volumes.Clear();
@@ -220,15 +218,9 @@ public sealed class MidiControlStateStore : IDisposable
     {
         try
         {
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
             var document = new MidiControlStateDocument { Volumes = volumes };
             var json = JsonSerializer.Serialize(document, JsonOptions);
-            File.WriteAllText(_path, json);
+            JsonFileStore.TryWriteAllText(_path, json);
         }
         catch
         {

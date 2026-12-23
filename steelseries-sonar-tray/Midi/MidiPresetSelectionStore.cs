@@ -111,13 +111,23 @@ public sealed class MidiPresetSelectionStore
             var doc = JsonSerializer.Deserialize<Document>(json, JsonOptions);
             lock (_sync)
             {
-                _activeByDeviceKey = doc?.ActiveByDeviceKey is null
-                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    : new Dictionary<string, string>(doc.ActiveByDeviceKey, StringComparer.OrdinalIgnoreCase);
+                // Assign via indexer: keys differing only by case must not throw.
+                _activeByDeviceKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (doc?.ActiveByDeviceKey is not null)
+                {
+                    foreach (var (deviceKey, presetKey) in doc.ActiveByDeviceKey)
+                    {
+                        if (!string.IsNullOrWhiteSpace(deviceKey) && !string.IsNullOrWhiteSpace(presetKey))
+                        {
+                            _activeByDeviceKey[deviceKey] = presetKey;
+                        }
+                    }
+                }
             }
         }
         catch
         {
+            JsonFileStore.PreserveCorrupt(_path);
             lock (_sync)
             {
                 _activeByDeviceKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -129,22 +139,15 @@ public sealed class MidiPresetSelectionStore
     {
         try
         {
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            Document snapshot;
             lock (_sync)
             {
-                snapshot = new Document
+                var snapshot = new Document
                 {
                     ActiveByDeviceKey = new Dictionary<string, string>(_activeByDeviceKey, StringComparer.OrdinalIgnoreCase)
                 };
-            }
 
-            File.WriteAllText(_path, JsonSerializer.Serialize(snapshot, JsonOptions));
+                JsonFileStore.TryWriteAllText(_path, JsonSerializer.Serialize(snapshot, JsonOptions));
+            }
         }
         catch
         {

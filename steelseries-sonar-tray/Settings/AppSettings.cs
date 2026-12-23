@@ -29,20 +29,26 @@ public sealed class AppSettings
     public bool ShowOutputDeviceSelector { get; set; } = true;
     public bool ShowMicrophoneDeviceSelector { get; set; } = true;
 
+    private static readonly object Sync = new();
+
     public static AppSettings Load()
     {
         try
         {
-            if (!File.Exists(SettingsPath))
+            lock (Sync)
             {
-                return new AppSettings();
-            }
+                if (!File.Exists(SettingsPath))
+                {
+                    return new AppSettings();
+                }
 
-            var json = File.ReadAllText(SettingsPath);
-            return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+                var json = File.ReadAllText(SettingsPath);
+                return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+            }
         }
         catch
         {
+            JsonFileStore.PreserveCorrupt(SettingsPath);
             return new AppSettings();
         }
     }
@@ -51,14 +57,11 @@ public sealed class AppSettings
     {
         try
         {
-            var directory = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(directory))
+            lock (Sync)
             {
-                Directory.CreateDirectory(directory);
+                var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+                JsonFileStore.TryWriteAllText(SettingsPath, json);
             }
-
-            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(SettingsPath, json);
         }
         catch
         {

@@ -2291,3 +2291,110 @@ public class MidiBindingDraftsSaveTests
         }
     }
 }
+
+public class JsonStorePersistenceTests
+{
+    [Fact]
+    public void CorruptJson_IsPreservedAsCorruptFile_AndStoresStartEmpty()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"sonar-store-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            const string garbage = "{ not json";
+            var mapPath = Path.Combine(root, "midi-mappings.json");
+            var selectionPath = Path.Combine(root, "midi-preset-selection.json");
+            var statePath = Path.Combine(root, "midi-control-state.json");
+            File.WriteAllText(mapPath, garbage);
+            File.WriteAllText(selectionPath, garbage);
+            File.WriteAllText(statePath, garbage);
+
+            var mappings = new MidiMappingStore(mapPath);
+            Assert.Empty(mappings.Bindings);
+            var selection = new MidiPresetSelectionStore(selectionPath);
+            Assert.Null(selection.GetActiveKey("Apex"));
+            using (var state = new MidiControlStateStore(statePath))
+            {
+                Assert.False(state.TryGet("Pad|C|1", out _));
+                state.Set("Pad|C|1", 0.5f);
+                state.Flush();
+            }
+
+            foreach (var path in new[] { mapPath, selectionPath, statePath })
+            {
+                Assert.Equal(garbage, File.ReadAllText(path + ".corrupt"));
+                Assert.False(File.Exists(path + ".tmp"));
+            }
+
+            mappings.Upsert(new MidiBinding
+            {
+                DeviceName = "Pad",
+                Controller = 1,
+                ChannelId = "game",
+                Mode = MidiValueMode.Absolute,
+                Action = MidiBindingAction.Volume
+            });
+            selection.SetActiveKey("Apex", MidiPresetSelectionStore.OfficialKey);
+            Assert.Equal(garbage, File.ReadAllText(mapPath + ".corrupt"));
+            Assert.Equal(garbage, File.ReadAllText(selectionPath + ".corrupt"));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void MidiPresetSelectionStore_DuplicateCaseKeys_LoadsWithoutThrowing()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sonar-selection-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, """
+                { "activeByDeviceKey": { "Apex": "user:a.json", "apex": "user:b.json" } }
+                """);
+
+            var store = new MidiPresetSelectionStore(path);
+
+            Assert.Equal("user:b.json", store.GetActiveKey("APEX"));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void ConcurrentSaves_LeaveValidJsonWithoutTempFile()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sonar-concurrent-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new MidiMappingStore(path);
+            Parallel.For(0, 40, i => store.Upsert(new MidiBinding
+            {
+                DeviceName = "Pad",
+                Controller = i,
+                ChannelId = "game",
+                Mode = MidiValueMode.Absolute,
+                Action = MidiBindingAction.Volume
+            }));
+
+            Assert.Equal(40, new MidiMappingStore(path).Bindings.Count);
+            Assert.False(File.Exists(path + ".tmp"));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+}

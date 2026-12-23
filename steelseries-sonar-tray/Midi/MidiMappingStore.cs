@@ -423,7 +423,7 @@ public sealed class MidiMappingStore
 
             var json = File.ReadAllText(_path);
             var loaded = JsonSerializer.Deserialize<MidiMappingsDocument>(json, JsonOptions)
-                         ?? new MidiMappingsDocument();
+                         ?? throw new JsonException("MIDI mappings document is null.");
 
             lock (_sync)
             {
@@ -444,6 +444,7 @@ public sealed class MidiMappingStore
         }
         catch
         {
+            JsonFileStore.PreserveCorrupt(_path);
             lock (_sync)
             {
                 _document = new MidiMappingsDocument();
@@ -455,26 +456,19 @@ public sealed class MidiMappingStore
     {
         try
         {
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            MidiMappingsDocument snapshot;
             lock (_sync)
             {
-                snapshot = new MidiMappingsDocument
+                var snapshot = new MidiMappingsDocument
                 {
                     Bindings = _document.Bindings.Select(Clone).ToList(),
                     EnabledDevices = _document.EnabledDevices.ToList(),
                     HiddenDevices = _document.HiddenDevices.ToList(),
                     RevealedDevices = _document.RevealedDevices.ToList()
                 };
-            }
 
-            var json = JsonSerializer.Serialize(snapshot, JsonOptions);
-            File.WriteAllText(_path, json);
+                var json = JsonSerializer.Serialize(snapshot, JsonOptions);
+                JsonFileStore.TryWriteAllText(_path, json);
+            }
         }
         catch
         {
