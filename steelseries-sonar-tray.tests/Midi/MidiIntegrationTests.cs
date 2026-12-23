@@ -550,6 +550,47 @@ public class PresetCatalogTests
         Assert.True(factory.All(b => b.Action == MidiBindingAction.None));
         Assert.Null(m1.DefaultAction);
     }
+
+    [Fact]
+    public void Resolve_CachesLayout_AndInvalidatesOnSaveDeleteSelection()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"midi-cache-{Guid.NewGuid():N}");
+        var official = Path.Combine(root, "official");
+        var user = Path.Combine(root, "user");
+        Directory.CreateDirectory(official);
+        Directory.CreateDirectory(user);
+
+        try
+        {
+            var officialPath = Path.Combine(official, "box.json");
+            File.WriteAllText(officialPath, """{"name":"Factory","deviceMatch":["Box"],"controls":[]}""");
+
+            var catalog = new PresetCatalog(official, user);
+            Assert.Equal("Factory", catalog.Resolve("Box").Name);
+
+            // External edit bypassing catalog: cached layout is still served.
+            File.WriteAllText(officialPath, """{"name":"Factory Edited","deviceMatch":["Box"],"controls":[]}""");
+            Assert.Equal("Factory", catalog.Resolve("Box").Name);
+
+            var layout = catalog.Resolve("Box");
+            layout.Name = "User1";
+            layout.DeviceMatch = ["Box"];
+            var savedPath = catalog.SaveUserLayout(layout, createNewFile: true);
+            catalog.SetActivePresetKey("Box", MidiPresetSelectionStore.UserKey(Path.GetFileName(savedPath)));
+            Assert.Equal("User1", catalog.Resolve("Box").Name);
+
+            layout.Name = "User2";
+            catalog.SaveUserLayout(layout, targetFileName: Path.GetFileName(savedPath), createNewFile: false);
+            Assert.Equal("User2", catalog.Resolve("Box").Name);
+
+            Assert.True(catalog.DeleteUserPresetFile(Path.GetFileName(savedPath)));
+            Assert.Equal("Factory Edited", catalog.Resolve("Box").Name);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
 
 public class MidiBlueprintCellPanelJustifyTests

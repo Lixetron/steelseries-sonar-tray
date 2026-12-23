@@ -10,6 +10,9 @@ public sealed class PresetCatalog
     private readonly string _officialDirectory;
     private readonly string _userDirectory;
     private readonly MidiPresetSelectionStore _selectionStore;
+    private readonly object _cacheSync = new();
+    private readonly Dictionary<(string DeviceName, string? PresetKey), MidiDeviceLayout> _resolveCache = new();
+    private int _cacheVersion;
 
     public PresetCatalog(
         string? officialDirectory = null,
@@ -60,6 +63,42 @@ public sealed class PresetCatalog
             return CreateGenericLayout();
         }
 
+        var cacheKey = (deviceName, presetKey);
+        int version;
+        lock (_cacheSync)
+        {
+            if (_resolveCache.TryGetValue(cacheKey, out var cached))
+            {
+                return CloneLayout(cached);
+            }
+
+            version = _cacheVersion;
+        }
+
+        var resolved = ResolveUncached(deviceName, presetKey);
+        lock (_cacheSync)
+        {
+            // Skip stale result if a save/delete/selection happened while we were reading.
+            if (_cacheVersion == version)
+            {
+                _resolveCache[cacheKey] = resolved;
+            }
+        }
+
+        return CloneLayout(resolved);
+    }
+
+    private void InvalidateResolveCache()
+    {
+        lock (_cacheSync)
+        {
+            _cacheVersion++;
+            _resolveCache.Clear();
+        }
+    }
+
+    private MidiDeviceLayout ResolveUncached(string deviceName, string? presetKey)
+    {
         if (MidiPresetSelectionStore.IsUserKey(presetKey))
         {
             var fileName = MidiPresetSelectionStore.UserFileNameFromKey(presetKey!);
@@ -198,6 +237,7 @@ public sealed class PresetCatalog
         }
 
         _selectionStore.SetActiveKey(MidiDevicePortNaming.CoreProductName(deviceName), presetKey);
+        InvalidateResolveCache();
     }
 
     public MidiDeviceLayout? FindOfficialLayout(string? deviceName)
@@ -257,6 +297,7 @@ public sealed class PresetCatalog
         }
 
         File.WriteAllText(path, MidiLayoutJson.Serialize(layout));
+        InvalidateResolveCache();
         return path;
     }
 
@@ -271,6 +312,7 @@ public sealed class PresetCatalog
         try
         {
             File.Delete(path);
+            InvalidateResolveCache();
             return true;
         }
         catch
@@ -316,6 +358,11 @@ public sealed class PresetCatalog
             {
                 // Best-effort.
             }
+        }
+
+        if (deleted > 0)
+        {
+            InvalidateResolveCache();
         }
 
         return deleted;
